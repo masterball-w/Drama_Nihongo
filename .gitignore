@@ -1,6 +1,9 @@
 # Secrets - 敏感信息
 secrets.json
 
+# Development docs (local only)
+开发文档.md
+
 # Python
 __pycache__/
 *.py[cod]
