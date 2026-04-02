@@ -68,6 +68,14 @@ RENDER_CONFIG = {
     "text_color_grammar": "#98fb98",
 }
 
+OUTPUT_CONFIG = {
+    "width": 1080,
+    "height": 1440,
+    "aspect_ratio": (3, 4),
+    "video_ratio": 0.5,
+    "explanation_ratio": 0.5,
+}
+
 VIDEO_CONFIG = {
     "audio_sample_rate": 16000,
     "audio_channels": 1,

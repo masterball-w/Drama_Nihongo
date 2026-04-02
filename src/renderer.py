@@ -2,14 +2,27 @@ import json
 from pathlib import Path
 from typing import List, Optional, Dict, Any
 from PIL import Image, ImageDraw, ImageFont
-from src.config import RENDER_CONFIG, TEMP_DIR
+
+if not hasattr(Image, 'ANTIALIAS'):
+    Image.ANTIALIAS = Image.LANCZOS
+
+from src.config import RENDER_CONFIG, OUTPUT_CONFIG, TEMP_DIR
 from src.stt_processor import SubtitleSegment
 
 
 class Renderer:
-    def __init__(self, width: int, output_dir: Optional[Path] = None, config: Optional[Dict] = None):
-        self.width = width
-        self.height = int(width * RENDER_CONFIG["bottom_height_ratio"])
+    def __init__(self, width: int = None, height: int = None, 
+                 output_dir: Optional[Path] = None, config: Optional[Dict] = None,
+                 vertical_mode: bool = True):
+        if vertical_mode:
+            self.width = width or OUTPUT_CONFIG["width"]
+            self.height = height or int(self.width * OUTPUT_CONFIG["explanation_ratio"] * 
+                                        OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0])
+        else:
+            self.width = width or 1280
+            self.height = int(self.width * RENDER_CONFIG["bottom_height_ratio"])
+        
+        self.vertical_mode = vertical_mode
         self.output_dir = output_dir or TEMP_DIR / "frames"
         self.output_dir.mkdir(exist_ok=True, parents=True)
         self.config = {**RENDER_CONFIG, **(config or {})}
@@ -20,6 +33,20 @@ class Renderer:
     def set_background_image(self, image_path: str):
         try:
             img = Image.open(image_path).convert('RGB')
+            
+            if self.vertical_mode:
+                target_ratio = OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0]
+                img_ratio = img.height / img.width
+                
+                if img_ratio > target_ratio:
+                    new_height = int(img.width * target_ratio)
+                    top = (img.height - new_height) // 2
+                    img = img.crop((0, top, img.width, top + new_height))
+                elif img_ratio < target_ratio:
+                    new_width = int(img.height / target_ratio)
+                    left = (img.width - new_width) // 2
+                    img = img.crop((left, 0, left + new_width, img.height))
+            
             self.bg_image = img.resize((self.width, self.height), Image.LANCZOS)
             return True
         except Exception as e:
@@ -30,8 +57,6 @@ class Renderer:
         font_size_large = int(self.height * 0.08)
         font_size_medium = int(self.height * 0.06)
         font_size_small = int(self.height * 0.045)
-
-        default_font = None
 
         try:
             if self.config.get("font_path_japanese"):

@@ -1,11 +1,17 @@
 import json
+import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
+from PIL import Image
+
+if not hasattr(Image, 'ANTIALIAS'):
+    Image.ANTIALIAS = Image.LANCZOS
+
 from moviepy.editor import (
     VideoFileClip, ImageClip, CompositeVideoClip,
     concatenate_videoclips, clips_array
 )
-from src.config import VIDEO_CONFIG, OUTPUT_DIR, TEMP_DIR
+from src.config import VIDEO_CONFIG, OUTPUT_DIR, TEMP_DIR, OUTPUT_CONFIG
 from src.stt_processor import SubtitleSegment
 
 
@@ -51,40 +57,113 @@ class VideoComposer:
 
         return bottom_video
 
-    def compose_vertical(self, original_video_path: Path,
-                         segments: List[SubtitleSegment],
-                         frame_dir: Path,
-                         silent_frame_path: Path,
-                         output_path: Optional[Path] = None,
-                         bottom_height: Optional[int] = None) -> Path:
-        original_video_path = Path(original_video_path)
-        frame_dir = Path(frame_dir)
-        silent_frame_path = Path(silent_frame_path)
+    def _process_video_for_vertical(self, video: VideoFileClip, target_width: int, 
+                                     target_height: int, crop_mode: str = "fit") -> VideoFileClip:
+        target_ratio = target_height / target_width
+        video_ratio = video.h / video.w
+        
+        if crop_mode == "fit":
+            if video_ratio > target_ratio:
+                new_width = int(video.h / target_ratio)
+                resized = video.resize(height=target_height)
+                x_offset = (resized.w - target_width) // 2
+                if x_offset > 0:
+                    from moviepy.editor import CompositeVideoClip
+                    bg = VideoFileClip.__new__(VideoFileClip)
+                    bg = bg.set_duration(video.duration)
+                    result = resized.crop(x1=x_offset, x2=x_offset + target_width)
+                else:
+                    result = resized.resize(width=target_width)
+            else:
+                resized = video.resize(width=target_width)
+                y_offset = (resized.h - target_height) // 2
+                if y_offset > 0:
+                    result = resized.crop(y1=y_offset, y2=y_offset + target_height)
+                else:
+                    result = resized
+            return result
+        
+        elif crop_mode == "crop_center":
+            if video_ratio > target_ratio:
+                new_height = int(video.w * target_ratio)
+                y_center = video.h / 2
+                y1 = int(y_center - new_height / 2)
+                y2 = int(y_center + new_height / 2)
+                cropped = video.crop(y1=y1, y2=y2)
+            else:
+                new_width = int(video.h / target_ratio)
+                x_center = video.w / 2
+                x1 = int(x_center - new_width / 2)
+                x2 = int(x_center + new_width / 2)
+                cropped = video.crop(x1=x1, x2=x2)
+            return cropped.resize(width=target_width)
+        
+        elif crop_mode == "crop_top":
+            if video_ratio > target_ratio:
+                new_height = int(video.w * target_ratio)
+                cropped = video.crop(y1=0, y2=new_height)
+            else:
+                new_width = int(video.h / target_ratio)
+                x_center = video.w / 2
+                x1 = int(x_center - new_width / 2)
+                x2 = int(x_center + new_width / 2)
+                cropped = video.crop(x1=x1, x2=x2)
+            return cropped.resize(width=target_width)
+        
+        elif crop_mode == "crop_bottom":
+            if video_ratio > target_ratio:
+                new_height = int(video.w * target_ratio)
+                cropped = video.crop(y1=video.h - new_height, y2=video.h)
+            else:
+                new_width = int(video.h / target_ratio)
+                x_center = video.w / 2
+                x1 = int(x_center - new_width / 2)
+                x2 = int(x_center + new_width / 2)
+                cropped = video.crop(x1=x1, x2=x2)
+            return cropped.resize(width=target_width)
+        
+        else:
+            return video.resize(width=target_width)
+
+    def compose(self, video_path: str, frames_dir: str, silent_frame: str,
+                segments: List[SubtitleSegment], output_path: Optional[str] = None,
+                vertical_mode: bool = True, crop_mode: str = "fit") -> Path:
+        video_path = Path(video_path)
+        frames_dir = Path(frames_dir)
+        silent_frame = Path(silent_frame)
 
         if output_path is None:
-            output_path = self.output_dir / f"{original_video_path.stem}_output.mp4"
+            output_path = self.output_dir / f"{video_path.stem}_explained.mp4"
+        else:
+            output_path = Path(output_path)
 
-        original = VideoFileClip(str(original_video_path))
+        original = VideoFileClip(str(video_path))
 
         bottom_video = self._create_bottom_video(
-            segments, frame_dir, silent_frame_path, original.duration
+            segments, frames_dir, silent_frame, original.duration
         )
 
         if bottom_video is None:
             original.close()
             raise ValueError("Failed to create bottom video")
 
-        if bottom_height:
-            bottom_video = bottom_video.resize(height=bottom_height)
+        if vertical_mode:
+            output_width = OUTPUT_CONFIG["width"]
+            output_height = OUTPUT_CONFIG["height"]
+            video_height = int(output_height * OUTPUT_CONFIG["video_ratio"])
+            explanation_height = int(output_height * OUTPUT_CONFIG["explanation_ratio"])
 
-        final_height = original.h + bottom_video.h
-        final_width = max(original.w, bottom_video.w)
+            original = self._process_video_for_vertical(original, output_width, video_height, crop_mode)
+            bottom_video = bottom_video.resize(width=output_width)
+            
+            if bottom_video.h != explanation_height:
+                bottom_video = bottom_video.resize(height=explanation_height)
 
-        if original.w != bottom_video.w:
-            original = original.resize(width=final_width)
-            bottom_video = bottom_video.resize(width=final_width)
-
-        final_video = clips_array([[original], [bottom_video]])
+            final_video = clips_array([[original], [bottom_video]])
+        else:
+            if original.w != bottom_video.w:
+                bottom_video = bottom_video.resize(width=original.w)
+            final_video = clips_array([[original], [bottom_video]])
 
         final_video = final_video.set_audio(original.audio)
 
@@ -105,13 +184,27 @@ class VideoComposer:
 
         return output_path
 
+    def compose_vertical(self, original_video_path: Path,
+                         segments: List[SubtitleSegment],
+                         frame_dir: Path,
+                         silent_frame_path: Path,
+                         output_path: Optional[Path] = None,
+                         bottom_height: Optional[int] = None) -> Path:
+        return self.compose(
+            video_path=str(original_video_path),
+            frames_dir=str(frame_dir),
+            silent_frame=str(silent_frame_path),
+            segments=segments,
+            output_path=str(output_path) if output_path else None,
+            vertical_mode=True
+        )
+
     def compose_with_ffmpeg(self, original_video_path: Path,
                             segments: List[SubtitleSegment],
                             frame_dir: Path,
                             silent_frame_path: Path,
-                            output_path: Optional[Path] = None) -> Path:
-        import subprocess
-
+                            output_path: Optional[Path] = None,
+                            vertical_mode: bool = True) -> Path:
         original_video_path = Path(original_video_path)
         frame_dir = Path(frame_dir)
         silent_frame_path = Path(silent_frame_path)
@@ -119,7 +212,13 @@ class VideoComposer:
         if output_path is None:
             output_path = self.output_dir / f"{original_video_path.stem}_output.mp4"
 
+        output_width = OUTPUT_CONFIG["width"]
+        output_height = OUTPUT_CONFIG["height"]
+        video_height = int(output_height * OUTPUT_CONFIG["video_ratio"])
+        explanation_height = int(output_height * OUTPUT_CONFIG["explanation_ratio"])
+
         temp_bottom_video = self.temp_dir / "bottom_video.mp4"
+        temp_cropped_video = self.temp_dir / "cropped_video.mp4"
 
         concat_list = self.temp_dir / "concat_list.txt"
         current_time = 0.0
@@ -139,36 +238,78 @@ class VideoComposer:
                 current_time = segment.end_time
 
         cmd = [
-            "ffmpeg",
-            "-f", "concat",
-            "-safe", "0",
+            "ffmpeg", "-y",
+            "-f", "concat", "-safe", "0",
             "-i", str(concat_list),
-            "-vsync", "vfr",
+            "-vf", f"scale={output_width}:{explanation_height}:force_original_aspect_ratio=decrease,pad={output_width}:{explanation_height}:(ow-iw)/2:(oh-ih)/2",
+            "-c:v", "libx264", "-preset", "medium",
             "-pix_fmt", "yuv420p",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-y",
             str(temp_bottom_video)
         ]
+        subprocess.run(cmd, check=True, capture_output=True)
 
+        target_ratio = video_height / output_width
+        
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(original_video_path),
+            "-vf", f"scale={output_width}:{video_height}:force_original_aspect_ratio=increase,crop={output_width}:{video_height}",
+            "-c:v", "libx264", "-preset", "medium",
+            "-c:a", "aac",
+            str(temp_cropped_video)
+        ]
         subprocess.run(cmd, check=True, capture_output=True)
 
         cmd_stack = [
-            "ffmpeg",
-            "-i", str(original_video_path),
+            "ffmpeg", "-y",
+            "-i", str(temp_cropped_video),
             "-i", str(temp_bottom_video),
             "-filter_complex", "[0:v][1:v]vstack=inputs=2[v]",
             "-map", "[v]",
             "-map", "0:a",
-            "-c:v", "libx264",
-            "-preset", "medium",
+            "-c:v", "libx264", "-preset", "medium",
             "-c:a", "aac",
-            "-y",
             str(output_path)
         ]
-
         subprocess.run(cmd_stack, check=True, capture_output=True)
 
+        return output_path
+
+    def crop_video_clip(self, input_path: Path, output_path: Path,
+                        start_time: float, end_time: float,
+                        vertical_mode: bool = True) -> Path:
+        input_path = Path(input_path)
+        output_path = Path(output_path)
+
+        output_width = OUTPUT_CONFIG["width"]
+        output_height = OUTPUT_CONFIG["height"]
+        video_height = int(output_height * OUTPUT_CONFIG["video_ratio"])
+
+        if vertical_mode:
+            target_ratio = video_height / output_width
+            
+            cmd = [
+                "ffmpeg", "-y",
+                "-ss", str(start_time),
+                "-i", str(input_path),
+                "-to", str(end_time - start_time),
+                "-vf", f"scale={output_width}:{video_height}:force_original_aspect_ratio=increase,crop={output_width}:{video_height}",
+                "-c:v", "libx264", "-preset", "medium",
+                "-c:a", "aac",
+                str(output_path)
+            ]
+        else:
+            cmd = [
+                "ffmpeg", "-y",
+                "-ss", str(start_time),
+                "-i", str(input_path),
+                "-to", str(end_time - start_time),
+                "-c:v", "libx264", "-preset", "medium",
+                "-c:a", "aac",
+                str(output_path)
+            ]
+
+        subprocess.run(cmd, check=True, capture_output=True)
         return output_path
 
     def get_video_duration(self, video_path: Path) -> float:

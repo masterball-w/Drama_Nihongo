@@ -1,6 +1,10 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 from PIL import Image, ImageTk
+
+if not hasattr(Image, 'ANTIALIAS'):
+    Image.ANTIALIAS = Image.LANCZOS
+
 import threading
 import os
 import json
@@ -28,8 +32,8 @@ class DramaNihongoGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("日剧解说生成器 - Drama Nihongo Generator")
-        self.root.geometry("1300x850")
-        self.root.minsize(1100, 750)
+        self.root.geometry("1300x800")
+        self.root.minsize(1000, 600)
 
         self.video_path = None
         self.video_duration = 0
@@ -39,6 +43,7 @@ class DramaNihongoGUI:
         self.analyzed_segments = []
         self.work_dir = None
         self.bg_image_path = None
+        self.is_loaded_from_workdir = False
 
         self.api_url_var = tk.StringVar(value=LLM_CONFIG["api_url"])
         self.api_key_var = tk.StringVar(value=LLM_CONFIG["api_key"])
@@ -70,9 +75,25 @@ class DramaNihongoGUI:
         left_panel = ttk.Frame(main_frame)
         left_panel.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        right_panel = ttk.Frame(main_frame, width=420)
-        right_panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
-        right_panel.pack_propagate(False)
+        right_container = ttk.Frame(main_frame, width=440)
+        right_container.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
+        right_container.pack_propagate(False)
+
+        right_canvas = tk.Canvas(right_container, highlightthickness=0)
+        right_scrollbar = ttk.Scrollbar(right_container, orient="vertical", command=right_canvas.yview)
+        right_panel = ttk.Frame(right_canvas)
+
+        right_panel.bind("<Configure>", lambda e: right_canvas.configure(scrollregion=right_canvas.bbox("all")))
+
+        right_canvas.create_window((0, 0), window=right_panel, anchor="nw", width=420)
+        right_canvas.configure(yscrollcommand=right_scrollbar.set)
+
+        right_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        right_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        def _on_mousewheel(event):
+            right_canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+        right_canvas.bind_all("<MouseWheel>", _on_mousewheel)
 
         self._create_video_section(left_panel)
         self._create_timeline_section(left_panel)
@@ -256,7 +277,7 @@ class DramaNihongoGUI:
                    style='Small.TButton').pack(side=tk.LEFT)
 
     def _create_bg_section(self, parent):
-        bg_frame = ttk.LabelFrame(parent, text="背景图片设置", padding="8")
+        bg_frame = ttk.LabelFrame(parent, text="背景图片设置 (自动裁切为3:4)", padding="8")
         bg_frame.pack(fill=tk.X)
 
         self.bg_label = ttk.Label(bg_frame, text="未选择背景图片 (使用默认)", style='Info.TLabel')
@@ -268,6 +289,32 @@ class DramaNihongoGUI:
                    style='Small.TButton').pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(btn_row, text="清除", command=self.clear_bg_image,
                    style='Small.TButton').pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="预览裁切", command=self.preview_bg_crop,
+                   style='Small.TButton').pack(side=tk.LEFT, padx=(4, 0))
+
+        crop_info = ttk.Label(bg_frame, text="输出格式: 1080x1440 (3:4竖屏)", 
+                              foreground='#666', font=('Microsoft YaHei', 8))
+        crop_info.pack(fill=tk.X, pady=(4, 0))
+
+        video_crop_frame = ttk.LabelFrame(parent, text="视频裁切模式", padding="8")
+        video_crop_frame.pack(fill=tk.X, pady=(8, 0))
+
+        self.video_crop_mode = tk.StringVar(value="fit")
+
+        modes = [
+            ("fit", "适应屏幕 (加黑边)", "保留完整画面，上下添加黑边"),
+            ("crop_center", "居中裁切", "裁切两侧，画面居中"),
+            ("crop_top", "顶部裁切", "裁切两侧，保留顶部"),
+            ("crop_bottom", "底部裁切", "裁切两侧，保留底部"),
+        ]
+
+        for value, label, desc in modes:
+            row = ttk.Frame(video_crop_frame)
+            row.pack(fill=tk.X, pady=1)
+            ttk.Radiobutton(row, text=label, value=value, 
+                           variable=self.video_crop_mode).pack(side=tk.LEFT)
+            ttk.Label(row, text=f"  {desc}", foreground='#888',
+                     font=('Microsoft YaHei', 8)).pack(side=tk.LEFT)
 
     def _create_preview_btn_section(self, parent):
         preview_frame = ttk.LabelFrame(parent, text="解析结果预览", padding="8")
@@ -409,6 +456,7 @@ class DramaNihongoGUI:
             return
 
         self.video_path = Path(path)
+        self.is_loaded_from_workdir = False
         self.video_label.config(text=self.video_path.name)
 
         extractor = AudioExtractor()
@@ -466,6 +514,7 @@ class DramaNihongoGUI:
 
         if clip_mp4:
             self.video_path = clip_mp4
+            self.is_loaded_from_workdir = True
             self.video_label.config(text=f"[片段] {clip_mp4.name}")
             found_resources.append("视频片段")
 
@@ -623,6 +672,62 @@ class DramaNihongoGUI:
         self.bg_label.config(text="未选择背景图片 (使用默认)")
         self._log("[BG] 背景图片已清除")
 
+    def preview_bg_crop(self):
+        if not self.bg_image_path:
+            messagebox.showwarning("提示", "请先导入背景图片")
+            return
+
+        try:
+            from src.config import OUTPUT_CONFIG
+            img = Image.open(self.bg_image_path).convert('RGB')
+            
+            target_ratio = OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0]
+            img_ratio = img.height / img.width
+            
+            if img_ratio > target_ratio:
+                new_height = int(img.width * target_ratio)
+                top = (img.height - new_height) // 2
+                cropped = img.crop((0, top, img.width, top + new_height))
+                crop_info = f"从顶部/底部裁切 (原比例 {img_ratio:.2f}:1)"
+            elif img_ratio < target_ratio:
+                new_width = int(img.height / target_ratio)
+                left = (img.width - new_width) // 2
+                cropped = img.crop((left, 0, left + new_width, img.height))
+                crop_info = f"从左侧/右侧裁切 (原比例 {img_ratio:.2f}:1)"
+            else:
+                cropped = img
+                crop_info = "无需裁切 (已是3:4比例)"
+            
+            cropped = cropped.resize((OUTPUT_CONFIG["width"], 
+                                      int(OUTPUT_CONFIG["width"] * OUTPUT_CONFIG["explanation_ratio"] * 
+                                          OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0])),
+                                     Image.LANCZOS)
+            
+            preview_window = tk.Toplevel(self.root)
+            preview_window.title(f"背景图裁切预览 - {crop_info}")
+            preview_window.geometry("600x500")
+            
+            display_img = cropped.copy()
+            display_img.thumbnail((580, 450), Image.LANCZOS)
+            photo = ImageTk.PhotoImage(display_img)
+            
+            canvas = tk.Canvas(preview_window, bg='#1a1a2e', highlightthickness=0)
+            canvas.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            canvas.create_image(canvas.winfo_reqwidth()//2, canvas.winfo_reqheight()//2, 
+                               image=photo, anchor=tk.CENTER)
+            canvas.image = photo
+            
+            info_label = ttk.Label(preview_window, 
+                                   text=f"输出尺寸: {OUTPUT_CONFIG['width']}x{cropped.height} | {crop_info}",
+                                   font=('Microsoft YaHei', 9))
+            info_label.pack(pady=(0, 10))
+            
+            self._log(f"[BG] 裁切预览: {crop_info}")
+            
+        except Exception as e:
+            self._log(f"[ERROR] 预览失败: {e}")
+            messagebox.showerror("错误", f"预览失败: {e}")
+
     def run_whisper(self):
         if not self.video_path:
             messagebox.showwarning("提示", "请先导入视频")
@@ -641,6 +746,7 @@ class DramaNihongoGUI:
     def _whisper_thread(self):
         try:
             from datetime import datetime
+            from src.config import OUTPUT_CONFIG
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             self.work_dir = TEMP_DIR / f"{self.video_path.stem}_{timestamp}"
             self.work_dir.mkdir(exist_ok=True, parents=True)
@@ -649,6 +755,7 @@ class DramaNihongoGUI:
             self._log(f"[STEP 1/3] Whisper 日语识别开始")
             self._log(f"工作目录: {self.work_dir}")
             self._log(f"剪切范围: {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)}")
+            self._log(f"输出格式: {OUTPUT_CONFIG['width']}x{OUTPUT_CONFIG['height']} (3:4竖屏)")
 
             clip_output = self.work_dir / f"{self.video_path.stem}_clip.wav"
             clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
@@ -664,12 +771,14 @@ class DramaNihongoGUI:
             ]
             subprocess.run(cmd, capture_output=True, check=True)
 
+            self._log(f"[INFO] 剪切视频片段 (保留原始比例)...")
             cmd2 = [
                 "ffmpeg", "-y",
                 "-ss", str(self.trim_start),
                 "-i", str(self.video_path),
                 "-to", str(self.trim_end - self.trim_start),
-                "-c", "copy",
+                "-c:v", "libx264", "-preset", "medium",
+                "-c:a", "aac",
                 str(clip_mp4)
             ]
             subprocess.run(cmd2, capture_output=True, check=True)
@@ -799,17 +908,22 @@ class DramaNihongoGUI:
         try:
             from src.renderer import Renderer
             from src.video_composer import VideoComposer
+            from src.config import OUTPUT_CONFIG
 
             self._log(f"\n{'='*50}")
-            self._log(f"[STEP 3/3] 渲染并合成视频")
+            self._log(f"[STEP 3/3] 渲染并合成视频 (3:4竖屏)")
 
-            clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
-            output_name = f"{self.video_path.stem}_explained.mp4"
+            if self.is_loaded_from_workdir:
+                clip_mp4 = self.video_path
+            else:
+                clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
+            output_name = f"{clip_mp4.stem}_explained.mp4"
             output_path = OUTPUT_DIR / output_name
 
             self._log("[1/3] 渲染讲解画面...")
+            self._log(f"[INFO] 输出尺寸: {OUTPUT_CONFIG['width']}x{OUTPUT_CONFIG['height']}")
 
-            renderer = Renderer(width=1280, output_dir=self.work_dir / "frames")
+            renderer = Renderer(vertical_mode=True, output_dir=self.work_dir / "frames")
 
             if self.bg_image_path:
                 renderer.set_background_image(str(self.bg_image_path))
@@ -818,7 +932,15 @@ class DramaNihongoGUI:
             frame_paths, silent_path = renderer.render_all_frames(self.analyzed_segments)
             self._log(f"渲染了 {len(frame_paths)} 帧")
 
-            self._log("[2/3] 合成最终视频...")
+            crop_mode = self.video_crop_mode.get()
+            crop_mode_names = {
+                "fit": "适应屏幕 (加黑边)",
+                "crop_center": "居中裁切",
+                "crop_top": "顶部裁切",
+                "crop_bottom": "底部裁切"
+            }
+            self._log(f"[2/3] 合成最终视频...")
+            self._log(f"[INFO] 视频裁切模式: {crop_mode_names.get(crop_mode, crop_mode)}")
 
             composer = VideoComposer()
             composer.compose(
@@ -826,7 +948,9 @@ class DramaNihongoGUI:
                 frames_dir=str(self.work_dir / "frames"),
                 silent_frame=str(silent_path),
                 segments=self.analyzed_segments,
-                output_path=str(output_path)
+                output_path=str(output_path),
+                vertical_mode=True,
+                crop_mode=crop_mode
             )
 
             self._log(f"[DONE] 全部完成!")
@@ -942,7 +1066,7 @@ class DramaNihongoGUI:
         tmp_dir = TEMP_DIR / "_preview"
         tmp_dir.mkdir(exist_ok=True)
 
-        renderer = Renderer(width=800, output_dir=tmp_dir, config={"bottom_height_ratio": 0.75})
+        renderer = Renderer(vertical_mode=True, output_dir=tmp_dir)
 
         if self.bg_image_path:
             renderer.set_background_image(str(self.bg_image_path))
