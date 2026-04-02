@@ -44,6 +44,9 @@ class DramaNihongoGUI:
         self.work_dir = None
         self.bg_image_path = None
         self.is_loaded_from_workdir = False
+        self.trim_start_saved = 0.0
+        self.trim_end_saved = 0.0
+        self.original_video_path_saved = None
 
         self.api_url_var = tk.StringVar(value=LLM_CONFIG["api_url"])
         self.api_key_var = tk.StringVar(value=LLM_CONFIG["api_key"])
@@ -229,6 +232,15 @@ class DramaNihongoGUI:
         self.whisper_status = ttk.Label(action_frame, text="-- 等待执行 --",
                                         style='Status.TLabel', foreground='gray')
         self.whisper_status.pack(anchor=tk.W, padx=(4, 0))
+
+        self.skip_video_clip = tk.BooleanVar(value=True)
+        skip_frame = ttk.Frame(action_frame)
+        skip_frame.pack(fill=tk.X, pady=(4, 0))
+        ttk.Checkbutton(skip_frame, text="跳过视频片段生成 (节省资源，推荐)", 
+                       variable=self.skip_video_clip).pack(anchor=tk.W)
+        skip_hint = ttk.Label(skip_frame, text="勾选后仅提取音频识别，视频在合成时处理",
+                             foreground='#888', font=('Microsoft YaHei', 8))
+        skip_hint.pack(anchor=tk.W, padx=(20, 0))
 
         sep = ttk.Separator(action_frame, orient='horizontal')
         sep.pack(fill=tk.X, pady=8)
@@ -758,7 +770,6 @@ class DramaNihongoGUI:
             self._log(f"输出格式: {OUTPUT_CONFIG['width']}x{OUTPUT_CONFIG['height']} (3:4竖屏)")
 
             clip_output = self.work_dir / f"{self.video_path.stem}_clip.wav"
-            clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
 
             self._log("[1/2] 剪切并提取音频...")
             cmd = [
@@ -771,17 +782,26 @@ class DramaNihongoGUI:
             ]
             subprocess.run(cmd, capture_output=True, check=True)
 
-            self._log(f"[INFO] 剪切视频片段 (保留原始比例)...")
-            cmd2 = [
-                "ffmpeg", "-y",
-                "-ss", str(self.trim_start),
-                "-i", str(self.video_path),
-                "-to", str(self.trim_end - self.trim_start),
-                "-c:v", "libx264", "-preset", "medium",
-                "-c:a", "aac",
-                str(clip_mp4)
-            ]
-            subprocess.run(cmd2, capture_output=True, check=True)
+            skip_clip = self.skip_video_clip.get()
+            clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
+            
+            if not skip_clip:
+                self._log(f"[INFO] 剪切视频片段 (保留原始比例)...")
+                cmd2 = [
+                    "ffmpeg", "-y",
+                    "-ss", str(self.trim_start),
+                    "-i", str(self.video_path),
+                    "-to", str(self.trim_end - self.trim_start),
+                    "-c:v", "libx264", "-preset", "medium",
+                    "-c:a", "aac",
+                    str(clip_mp4)
+                ]
+                subprocess.run(cmd2, capture_output=True, check=True)
+            else:
+                self._log(f"[INFO] 跳过视频片段生成 (将在合成时处理)")
+                self.trim_start_saved = self.trim_start
+                self.trim_end_saved = self.trim_end
+                self.original_video_path_saved = self.video_path
 
             self._log("[2/2] 运行 Whisper 语音识别 (GPU)...")
 
@@ -917,6 +937,25 @@ class DramaNihongoGUI:
                 clip_mp4 = self.video_path
             else:
                 clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
+            
+            if not clip_mp4.exists():
+                self._log(f"[INFO] 视频片段不存在，从原视频剪切...")
+                if self.original_video_path_saved and self.original_video_path_saved.exists():
+                    clip_mp4 = self.work_dir / f"{self.original_video_path_saved.stem}_clip.mp4"
+                    cmd = [
+                        "ffmpeg", "-y",
+                        "-ss", str(self.trim_start_saved),
+                        "-i", str(self.original_video_path_saved),
+                        "-to", str(self.trim_end_saved - self.trim_start_saved),
+                        "-c:v", "libx264", "-preset", "medium",
+                        "-c:a", "aac",
+                        str(clip_mp4)
+                    ]
+                    subprocess.run(cmd, capture_output=True, check=True)
+                    self._log(f"[INFO] 视频片段已生成: {clip_mp4.name}")
+                else:
+                    raise FileNotFoundError(f"找不到视频文件: {clip_mp4}")
+            
             output_name = f"{clip_mp4.stem}_explained.mp4"
             output_path = OUTPUT_DIR / output_name
 
