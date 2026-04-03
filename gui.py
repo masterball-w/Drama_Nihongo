@@ -36,6 +36,7 @@ class DramaNihongoGUI:
         self.root.minsize(1000, 600)
 
         self.video_path = None
+        self.clipped_video_path = None
         self.video_duration = 0
         self.trim_start = 0.0
         self.trim_end = 0.0
@@ -179,8 +180,12 @@ class DramaNihongoGUI:
 
         preview_btn_frame = ttk.Frame(timeline_frame)
         preview_btn_frame.pack(fill=tk.X, pady=(4, 0))
-        ttk.Button(preview_btn_frame, text="[预览选中片段]",
-                   command=self.preview_clip).pack(side=tk.LEFT)
+        self.btn_confirm_clip = ttk.Button(preview_btn_frame, text="[确认裁剪]",
+                   command=self.confirm_clip)
+        self.btn_confirm_clip.pack(side=tk.LEFT)
+        self.clip_status_label = ttk.Label(preview_btn_frame, text="", foreground='#27ae60',
+                                           font=('Microsoft YaHei', 9))
+        self.clip_status_label.pack(side=tk.LEFT, padx=(8, 0))
 
     def _create_log_section(self, parent):
         log_frame = ttk.LabelFrame(parent, text="运行日志", padding="8")
@@ -289,7 +294,7 @@ class DramaNihongoGUI:
                    style='Small.TButton').pack(side=tk.LEFT)
 
     def _create_bg_section(self, parent):
-        bg_frame = ttk.LabelFrame(parent, text="背景图片设置 (自动裁切为3:4)", padding="8")
+        bg_frame = ttk.LabelFrame(parent, text="背景图片设置 (自动裁切为3:2)", padding="8")
         bg_frame.pack(fill=tk.X)
 
         self.bg_label = ttk.Label(bg_frame, text="未选择背景图片 (使用默认)", style='Info.TLabel')
@@ -304,20 +309,64 @@ class DramaNihongoGUI:
         ttk.Button(btn_row, text="预览裁切", command=self.preview_bg_crop,
                    style='Small.TButton').pack(side=tk.LEFT, padx=(4, 0))
 
-        crop_info = ttk.Label(bg_frame, text="输出格式: 1080x1440 (3:4竖屏)", 
+        crop_info = ttk.Label(bg_frame, text="教学部分: 1080x720 (3:2横屏)", 
                               foreground='#666', font=('Microsoft YaHei', 8))
         crop_info.pack(fill=tk.X, pady=(4, 0))
 
-        video_crop_frame = ttk.LabelFrame(parent, text="视频裁切模式", padding="8")
+        color_frame = ttk.LabelFrame(parent, text="字体颜色设置", padding="8")
+        color_frame.pack(fill=tk.X, pady=(8, 0))
+
+        self.text_colors = {
+            "japanese": tk.StringVar(value="#ffffff"),
+            "chinese": tk.StringVar(value="#00d9ff"),
+            "vocabulary": tk.StringVar(value="#ffd700"),
+            "grammar": tk.StringVar(value="#98fb98"),
+        }
+
+        self.color_labels = {}
+        color_items = [
+            ("japanese", "日语原文", "#ffffff"),
+            ("chinese", "中文翻译", "#00d9ff"),
+            ("vocabulary", "词汇解析", "#ffd700"),
+            ("grammar", "语法讲解", "#98fb98"),
+        ]
+
+        for key, label, default_color in color_items:
+            row = ttk.Frame(color_frame)
+            row.pack(fill=tk.X, pady=2)
+            
+            ttk.Label(row, text=f"{label}:", width=10).pack(side=tk.LEFT)
+            
+            color_btn = tk.Label(row, bg=default_color, width=3, relief="solid", cursor="hand2")
+            color_btn.pack(side=tk.LEFT, padx=(4, 8))
+            color_btn.bind("<Button-1>", lambda e, k=key: self._choose_color(k))
+            self.color_labels[key] = color_btn
+            
+            hex_label = ttk.Label(row, text=default_color, width=10)
+            hex_label.pack(side=tk.LEFT)
+            setattr(self, f"_{key}_hex_label", hex_label)
+            
+            ttk.Button(row, text="重置", command=lambda k=key, c=default_color: self._reset_color(k, c),
+                      style='Small.TButton').pack(side=tk.LEFT, padx=(4, 0))
+
+        preset_frame = ttk.Frame(color_frame)
+        preset_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(preset_frame, text="预设方案:").pack(side=tk.LEFT)
+        ttk.Button(preset_frame, text="深色背景", command=lambda: self._apply_color_preset("dark"),
+                  style='Small.TButton').pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(preset_frame, text="浅色背景", command=lambda: self._apply_color_preset("light"),
+                  style='Small.TButton').pack(side=tk.LEFT, padx=(4, 0))
+
+        video_crop_frame = ttk.LabelFrame(parent, text="视频裁切模式 (目标: 1080x720 3:2横屏)", padding="8")
         video_crop_frame.pack(fill=tk.X, pady=(8, 0))
 
         self.video_crop_mode = tk.StringVar(value="fit")
 
         modes = [
-            ("fit", "适应屏幕 (加黑边)", "保留完整画面，上下添加黑边"),
-            ("crop_center", "居中裁切", "裁切两侧，画面居中"),
-            ("crop_top", "顶部裁切", "裁切两侧，保留顶部"),
-            ("crop_bottom", "底部裁切", "裁切两侧，保留底部"),
+            ("fit", "适应屏幕 (加黑边)", "保留完整画面，不足部分添加黑边"),
+            ("crop_center", "居中裁切", "填满画面，裁切多余部分，居中"),
+            ("crop_top", "顶部裁切", "填满画面，保留顶部区域"),
+            ("crop_bottom", "底部裁切", "填满画面，保留底部区域"),
         ]
 
         for value, label, desc in modes:
@@ -469,7 +518,9 @@ class DramaNihongoGUI:
 
         self.video_path = Path(path)
         self.is_loaded_from_workdir = False
+        self.clipped_video_path = None
         self.video_label.config(text=self.video_path.name)
+        self.clip_status_label.config(text="")
 
         extractor = AudioExtractor()
         info = extractor.get_video_info(self.video_path)
@@ -526,8 +577,10 @@ class DramaNihongoGUI:
 
         if clip_mp4:
             self.video_path = clip_mp4
+            self.clipped_video_path = clip_mp4
             self.is_loaded_from_workdir = True
-            self.video_label.config(text=f"[片段] {clip_mp4.name}")
+            self.video_label.config(text=f"[已裁剪] {clip_mp4.name}")
+            self.clip_status_label.config(text="已加载", foreground='#27ae60')
             found_resources.append("视频片段")
 
             try:
@@ -623,6 +676,9 @@ class DramaNihongoGUI:
             found_resources.append("frames/")
             self._log(f"[FOUND] frames/ 目录存在")
 
+        if "视频片段" not in found_resources:
+            self._log("[WARN] 未找到视频文件，渲染时需要视频片段")
+
         if found_resources:
             self.resource_status_label.config(
                 text=f"已识别: {', '.join(found_resources)}",
@@ -659,34 +715,62 @@ class DramaNihongoGUI:
                  f"(共{self._format_time(duration)})"
         )
 
-    def preview_clip(self):
+    def confirm_clip(self):
         if not self.video_path:
             messagebox.showwarning("提示", "请先导入视频")
             return
+        
+        if not self.work_dir:
+            messagebox.showwarning("提示", "请先选择工作目录")
+            return
 
-        output_name = f"{self.video_path.stem}_preview.mp4"
-        output_path = TEMP_DIR / output_name
+        duration = self.trim_end - self.trim_start
+        if duration < 1:
+            messagebox.showwarning("提示", "选中的片段太短（至少1秒）")
+            return
+
+        self.btn_confirm_clip.config(state=tk.DISABLED)
+        self.clip_status_label.config(text="裁剪中...", foreground='orange')
+
+        output_name = f"{self.video_path.stem}_clip.mp4"
+        output_path = self.work_dir / output_name
 
         cmd = [
             "ffmpeg", "-y",
             "-ss", str(self.trim_start),
             "-i", str(self.video_path),
-            "-to", str(self.trim_end - self.trim_start),
-            "-c:v", "libx264", "-c:a", "aac",
+            "-to", str(duration),
+            "-c:v", "libx264", "-preset", "medium",
+            "-c:a", "aac",
             "-avoid_negative_ts", "1",
             str(output_path)
         ]
 
-        self._log(f"[PREVIEW] 正在预览片段...")
+        self._log(f"[CLIP] 正在裁剪视频片段...")
+        self._log(f"[CLIP] 时间范围: {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)} ({duration:.1f}秒)")
+        
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             if result.returncode == 0:
-                os.startfile(str(output_path))
-                self._log(f"[PREVIEW] 预览完成: {output_path}")
+                self.clipped_video_path = output_path
+                self.video_label.config(text=f"[已裁剪] {output_name}")
+                self.clip_status_label.config(text=f"OK ({duration:.1f}秒)", foreground='#27ae60')
+                self._log(f"[CLIP] 裁剪完成: {output_path}")
+                self._log(f"[CLIP] 文件大小: {output_path.stat().st_size / 1024 / 1024:.2f} MB")
+                
+                self.skip_video_clip.set(True)
+                self._log("[CLIP] 已自动勾选'跳过视频片段生成'")
             else:
-                self._log(f"[ERROR] 预览失败: {result.stderr[:200]}")
+                self.clip_status_label.config(text="失败", foreground='red')
+                self._log(f"[ERROR] 裁剪失败: {result.stderr[:300]}")
+        except subprocess.TimeoutExpired:
+            self.clip_status_label.config(text="超时", foreground='red')
+            self._log(f"[ERROR] 裁剪超时（超过300秒）")
         except Exception as e:
-            self._log(f"[ERROR] 预览异常: {e}")
+            self.clip_status_label.config(text="异常", foreground='red')
+            self._log(f"[ERROR] 裁剪异常: {e}")
+        finally:
+            self.btn_confirm_clip.config(state=tk.NORMAL)
 
     def import_bg_image(self):
         path = filedialog.askopenfilename(
@@ -712,27 +796,27 @@ class DramaNihongoGUI:
             from src.config import OUTPUT_CONFIG
             img = Image.open(self.bg_image_path).convert('RGB')
             
-            target_ratio = OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0]
+            target_width = OUTPUT_CONFIG["width"]
+            target_height = int(OUTPUT_CONFIG["height"] * OUTPUT_CONFIG["explanation_ratio"])
+            target_ratio = target_height / target_width
+            
             img_ratio = img.height / img.width
             
             if img_ratio > target_ratio:
                 new_height = int(img.width * target_ratio)
                 top = (img.height - new_height) // 2
                 cropped = img.crop((0, top, img.width, top + new_height))
-                crop_info = f"从顶部/底部裁切 (原比例 {img_ratio:.2f}:1)"
+                crop_info = f"从顶部/底部裁切 (原比例 {img.width}:{img.height})"
             elif img_ratio < target_ratio:
                 new_width = int(img.height / target_ratio)
                 left = (img.width - new_width) // 2
                 cropped = img.crop((left, 0, left + new_width, img.height))
-                crop_info = f"从左侧/右侧裁切 (原比例 {img_ratio:.2f}:1)"
+                crop_info = f"从左侧/右侧裁切 (原比例 {img.width}:{img.height})"
             else:
                 cropped = img
-                crop_info = "无需裁切 (已是3:4比例)"
+                crop_info = "无需裁切 (已是3:2比例)"
             
-            cropped = cropped.resize((OUTPUT_CONFIG["width"], 
-                                      int(OUTPUT_CONFIG["width"] * OUTPUT_CONFIG["explanation_ratio"] * 
-                                          OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0])),
-                                     Image.LANCZOS)
+            cropped = cropped.resize((target_width, target_height), Image.LANCZOS)
             
             preview_window = tk.Toplevel(self.root)
             preview_window.title(f"背景图裁切预览 - {crop_info}")
@@ -758,6 +842,46 @@ class DramaNihongoGUI:
         except Exception as e:
             self._log(f"[ERROR] 预览失败: {e}")
             messagebox.showerror("错误", f"预览失败: {e}")
+
+    def _choose_color(self, color_key):
+        from tkinter import colorchooser
+        current_color = self.text_colors[color_key].get()
+        result = colorchooser.askcolor(color=current_color, title=f"选择颜色 - {color_key}")
+        if result[1]:
+            new_color = result[1]
+            self.text_colors[color_key].set(new_color)
+            self.color_labels[color_key].config(bg=new_color)
+            getattr(self, f"_{color_key}_hex_label").config(text=new_color)
+            self._log(f"[COLOR] {color_key} 颜色已更改为 {new_color}")
+
+    def _reset_color(self, color_key, default_color):
+        self.text_colors[color_key].set(default_color)
+        self.color_labels[color_key].config(bg=default_color)
+        getattr(self, f"_{color_key}_hex_label").config(text=default_color)
+        self._log(f"[COLOR] {color_key} 颜色已重置为 {default_color}")
+
+    def _apply_color_preset(self, preset_name):
+        presets = {
+            "dark": {
+                "japanese": "#ffffff",
+                "chinese": "#00d9ff",
+                "vocabulary": "#ffd700",
+                "grammar": "#98fb98",
+            },
+            "light": {
+                "japanese": "#1a1a2e",
+                "chinese": "#0066cc",
+                "vocabulary": "#cc8800",
+                "grammar": "#228b22",
+            }
+        }
+        
+        if preset_name in presets:
+            for key, color in presets[preset_name].items():
+                self.text_colors[key].set(color)
+                self.color_labels[key].config(bg=color)
+                getattr(self, f"_{key}_hex_label").config(text=color)
+            self._log(f"[COLOR] 已应用预设: {preset_name}")
 
     def run_whisper(self):
         if not self.video_path:
@@ -981,28 +1105,34 @@ class DramaNihongoGUI:
             self._log(f"\n{'='*50}")
             self._log(f"[STEP 3/3] 渲染并合成视频 (3:4竖屏)")
 
-            if self.is_loaded_from_workdir:
+            if self.clipped_video_path and self.clipped_video_path.exists():
+                clip_mp4 = self.clipped_video_path
+                self._log(f"[INFO] 使用已裁剪的视频: {clip_mp4.name}")
+            elif self.is_loaded_from_workdir and self.video_path:
                 clip_mp4 = self.video_path
-            else:
+                self._log(f"[INFO] 使用工作目录中的视频: {clip_mp4.name}")
+            elif self.video_path:
                 clip_mp4 = self.work_dir / f"{self.video_path.stem}_clip.mp4"
-            
-            if not clip_mp4.exists():
-                self._log(f"[INFO] 视频片段不存在，从原视频剪切...")
-                if self.original_video_path_saved and self.original_video_path_saved.exists():
-                    clip_mp4 = self.work_dir / f"{self.original_video_path_saved.stem}_clip.mp4"
-                    cmd = [
-                        "ffmpeg", "-y",
-                        "-ss", str(self.trim_start_saved),
-                        "-i", str(self.original_video_path_saved),
-                        "-to", str(self.trim_end_saved - self.trim_start_saved),
-                        "-c:v", "libx264", "-preset", "medium",
-                        "-c:a", "aac",
-                        str(clip_mp4)
-                    ]
-                    subprocess.run(cmd, capture_output=True, check=True)
-                    self._log(f"[INFO] 视频片段已生成: {clip_mp4.name}")
-                else:
-                    raise FileNotFoundError(f"找不到视频文件: {clip_mp4}")
+                
+                if not clip_mp4.exists():
+                    self._log(f"[INFO] 视频片段不存在，从原视频剪切...")
+                    if self.original_video_path_saved and self.original_video_path_saved.exists():
+                        clip_mp4 = self.work_dir / f"{self.original_video_path_saved.stem}_clip.mp4"
+                        cmd = [
+                            "ffmpeg", "-y",
+                            "-ss", str(self.trim_start_saved),
+                            "-i", str(self.original_video_path_saved),
+                            "-to", str(self.trim_end_saved - self.trim_start_saved),
+                            "-c:v", "libx264", "-preset", "medium",
+                            "-c:a", "aac",
+                            str(clip_mp4)
+                        ]
+                        subprocess.run(cmd, capture_output=True, check=True)
+                        self._log(f"[INFO] 视频片段已生成: {clip_mp4.name}")
+                    else:
+                        raise FileNotFoundError(f"找不到视频文件: {clip_mp4}")
+            else:
+                raise FileNotFoundError("未找到视频文件，请先导入视频或确认裁剪")
             
             output_name = f"{clip_mp4.stem}_explained.mp4"
             output_path = OUTPUT_DIR / output_name
@@ -1010,7 +1140,16 @@ class DramaNihongoGUI:
             self._log("[1/3] 渲染讲解画面...")
             self._log(f"[INFO] 输出尺寸: {OUTPUT_CONFIG['width']}x{OUTPUT_CONFIG['height']}")
 
-            renderer = Renderer(vertical_mode=True, output_dir=self.work_dir / "frames")
+            custom_config = {
+                "text_color_japanese": self.text_colors["japanese"].get(),
+                "text_color_chinese": self.text_colors["chinese"].get(),
+                "text_color_vocabulary": self.text_colors["vocabulary"].get(),
+                "text_color_grammar": self.text_colors["grammar"].get(),
+            }
+            self._log(f"[INFO] 字体颜色: 日语={custom_config['text_color_japanese']}, "
+                     f"中文={custom_config['text_color_chinese']}")
+
+            renderer = Renderer(vertical_mode=True, output_dir=self.work_dir / "frames", config=custom_config)
 
             if self.bg_image_path:
                 renderer.set_background_image(str(self.bg_image_path))
@@ -1153,7 +1292,14 @@ class DramaNihongoGUI:
         tmp_dir = TEMP_DIR / "_preview"
         tmp_dir.mkdir(exist_ok=True)
 
-        renderer = Renderer(vertical_mode=True, output_dir=tmp_dir)
+        custom_config = {
+            "text_color_japanese": self.text_colors["japanese"].get(),
+            "text_color_chinese": self.text_colors["chinese"].get(),
+            "text_color_vocabulary": self.text_colors["vocabulary"].get(),
+            "text_color_grammar": self.text_colors["grammar"].get(),
+        }
+
+        renderer = Renderer(vertical_mode=True, output_dir=tmp_dir, config=custom_config)
 
         if self.bg_image_path:
             renderer.set_background_image(str(self.bg_image_path))

@@ -74,6 +74,7 @@ OUTPUT_CONFIG = {
     "aspect_ratio": (3, 4),
     "video_ratio": 0.5,
     "explanation_ratio": 0.5,
+    "panel_aspect_ratio": (3, 2),
 }
 
 VIDEO_CONFIG = {

@@ -64,63 +64,113 @@ class VideoComposer:
         
         if crop_mode == "fit":
             if video_ratio > target_ratio:
-                new_width = int(video.h / target_ratio)
+                new_width = int(target_height / video_ratio)
                 resized = video.resize(height=target_height)
-                x_offset = (resized.w - target_width) // 2
-                if x_offset > 0:
-                    from moviepy.editor import CompositeVideoClip
-                    bg = VideoFileClip.__new__(VideoFileClip)
+                if new_width < target_width:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
                     bg = bg.set_duration(video.duration)
+                    x_offset = (target_width - new_width) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((x_offset, 0))])
+                else:
+                    x_offset = (resized.w - target_width) // 2
                     result = resized.crop(x1=x_offset, x2=x_offset + target_width)
-                else:
-                    result = resized.resize(width=target_width)
             else:
+                new_height = int(target_width * video_ratio)
                 resized = video.resize(width=target_width)
-                y_offset = (resized.h - target_height) // 2
-                if y_offset > 0:
-                    result = resized.crop(y1=y_offset, y2=y_offset + target_height)
+                if new_height < target_height:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    y_offset = (target_height - new_height) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((0, y_offset))])
                 else:
-                    result = resized
+                    y_offset = (resized.h - target_height) // 2
+                    result = resized.crop(y1=y_offset, y2=y_offset + target_height)
             return result
         
         elif crop_mode == "crop_center":
             if video_ratio > target_ratio:
-                new_height = int(video.w * target_ratio)
-                y_center = video.h / 2
-                y1 = int(y_center - new_height / 2)
-                y2 = int(y_center + new_height / 2)
-                cropped = video.crop(y1=y1, y2=y2)
+                new_height = int(target_width * video_ratio)
+                scale = target_width / video.w
+                resized = video.resize(width=target_width)
+                y_center = resized.h / 2
+                y1 = int(y_center - target_height / 2)
+                y2 = int(y_center + target_height / 2)
+                if y1 < 0:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    y_offset = (target_height - resized.h) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((0, y_offset))])
+                else:
+                    result = resized.crop(y1=y1, y2=y2)
             else:
-                new_width = int(video.h / target_ratio)
-                x_center = video.w / 2
-                x1 = int(x_center - new_width / 2)
-                x2 = int(x_center + new_width / 2)
-                cropped = video.crop(x1=x1, x2=x2)
-            return cropped.resize(width=target_width)
+                resized = video.resize(height=target_height)
+                x_center = resized.w / 2
+                x1 = int(x_center - target_width / 2)
+                x2 = int(x_center + target_width / 2)
+                if x1 < 0:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    x_offset = (target_width - resized.w) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((x_offset, 0))])
+                else:
+                    result = resized.crop(x1=x1, x2=x2)
+            return result
         
         elif crop_mode == "crop_top":
             if video_ratio > target_ratio:
-                new_height = int(video.w * target_ratio)
-                cropped = video.crop(y1=0, y2=new_height)
+                resized = video.resize(width=target_width)
+                result = resized.crop(y1=0, y2=target_height)
+                if result.h < target_height:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    y_offset = (target_height - resized.h) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((0, y_offset))])
             else:
-                new_width = int(video.h / target_ratio)
-                x_center = video.w / 2
-                x1 = int(x_center - new_width / 2)
-                x2 = int(x_center + new_width / 2)
-                cropped = video.crop(x1=x1, x2=x2)
-            return cropped.resize(width=target_width)
+                resized = video.resize(height=target_height)
+                x_center = resized.w / 2
+                x1 = int(x_center - target_width / 2)
+                x2 = int(x_center + target_width / 2)
+                if x1 < 0:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    x_offset = (target_width - resized.w) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((x_offset, 0))])
+                else:
+                    result = resized.crop(x1=x1, x2=x2)
+            return result
         
         elif crop_mode == "crop_bottom":
             if video_ratio > target_ratio:
-                new_height = int(video.w * target_ratio)
-                cropped = video.crop(y1=video.h - new_height, y2=video.h)
+                resized = video.resize(width=target_width)
+                y1 = resized.h - target_height
+                if y1 < 0:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    y_offset = (target_height - resized.h) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((0, y_offset))])
+                else:
+                    result = resized.crop(y1=y1, y2=resized.h)
             else:
-                new_width = int(video.h / target_ratio)
-                x_center = video.w / 2
-                x1 = int(x_center - new_width / 2)
-                x2 = int(x_center + new_width / 2)
-                cropped = video.crop(x1=x1, x2=x2)
-            return cropped.resize(width=target_width)
+                resized = video.resize(height=target_height)
+                x_center = resized.w / 2
+                x1 = int(x_center - target_width / 2)
+                x2 = int(x_center + target_width / 2)
+                if x1 < 0:
+                    from moviepy.editor import CompositeVideoClip, ColorClip
+                    bg = ColorClip(size=(target_width, target_height), color=(0, 0, 0))
+                    bg = bg.set_duration(video.duration)
+                    x_offset = (target_width - resized.w) // 2
+                    result = CompositeVideoClip([bg, resized.set_position((x_offset, 0))])
+                else:
+                    result = resized.crop(x1=x1, x2=x2)
+            return result
         
         else:
             return video.resize(width=target_width)

@@ -35,7 +35,7 @@ class Renderer:
             img = Image.open(image_path).convert('RGB')
             
             if self.vertical_mode:
-                target_ratio = OUTPUT_CONFIG["aspect_ratio"][1] / OUTPUT_CONFIG["aspect_ratio"][0]
+                target_ratio = self.height / self.width
                 img_ratio = img.height / img.width
                 
                 if img_ratio > target_ratio:
@@ -163,6 +163,9 @@ class Renderer:
         )
         vocab_y += int(self.height * 0.05)
 
+        vocab_content_color = self.config.get("text_color_vocabulary_content", 
+                                               self.config.get("text_color_vocabulary", "#ffffff"))
+
         for vocab in segment.vocabulary[:4]:
             if vocab_y >= vocab_max_y - int(self.height * 0.08):
                 break
@@ -172,7 +175,7 @@ class Renderer:
             for line in word_lines[:2]:
                 if vocab_y >= vocab_max_y:
                     break
-                draw.text((vocab_x, vocab_y), line, font=self.font_small, fill="#ffffff")
+                draw.text((vocab_x, vocab_y), line, font=self.font_small, fill=vocab_content_color)
                 vocab_y += int(self.height * 0.055)
 
             meaning_text = vocab.get('meaning', '')
@@ -181,7 +184,7 @@ class Renderer:
                 for line in meaning_lines[:2]:
                     if vocab_y >= vocab_max_y:
                         break
-                    draw.text((vocab_x + 10, vocab_y), line, font=self.font_small, fill="#aaaaaa")
+                    draw.text((vocab_x + 10, vocab_y), line, font=self.font_small, fill=vocab_content_color)
                     vocab_y += int(self.height * 0.045)
 
             vocab_y += int(self.height * 0.03)
@@ -198,6 +201,9 @@ class Renderer:
         )
         grammar_y += int(self.height * 0.05)
 
+        grammar_content_color = self.config.get("text_color_grammar_content",
+                                                self.config.get("text_color_grammar", "#ffffff"))
+
         for gram in segment.grammar[:2]:
             if grammar_y >= grammar_max_y - int(self.height * 0.1):
                 break
@@ -207,7 +213,7 @@ class Renderer:
             for line in pattern_lines[:2]:
                 if grammar_y >= grammar_max_y:
                     break
-                draw.text((grammar_x, grammar_y), line, font=self.font_small, fill="#ffffff")
+                draw.text((grammar_x, grammar_y), line, font=self.font_small, fill=grammar_content_color)
                 grammar_y += int(self.height * 0.055)
 
             explanation = gram.get('explanation', '')
@@ -216,7 +222,7 @@ class Renderer:
                 for line in exp_lines[:3]:
                     if grammar_y >= grammar_max_y:
                         break
-                    draw.text((grammar_x + 10, grammar_y), line, font=self.font_small, fill="#aaaaaa")
+                    draw.text((grammar_x + 10, grammar_y), line, font=self.font_small, fill=grammar_content_color)
                     grammar_y += int(self.height * 0.045)
 
             grammar_y += int(self.height * 0.035)
