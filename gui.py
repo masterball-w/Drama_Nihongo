@@ -566,6 +566,8 @@ class DramaNihongoGUI:
                 self.timeline_segments = []
 
         timeline_filled_json = self.work_dir / "timeline_filled.json"
+        progress_json = self.work_dir / "timeline_filled_progress.json"
+        
         if timeline_filled_json.exists():
             found_resources.append("timeline_filled.json")
             self._log(f"[FOUND] timeline_filled.json 存在")
@@ -598,6 +600,23 @@ class DramaNihongoGUI:
                 self._update_preview_info()
             except Exception as e:
                 self._log(f"[ERROR] 加载 timeline_filled.json 失败: {e}")
+        
+        elif progress_json.exists():
+            found_resources.append("timeline_filled_progress.json (未完成)")
+            self._log(f"[FOUND] timeline_filled_progress.json 存在 (未完成的分析)")
+            
+            try:
+                with open(progress_json, 'r', encoding='utf-8') as f:
+                    saved_results = json.load(f)
+                progress_count = len(saved_results)
+                total_count = len(self.timeline_segments) if self.timeline_segments else 0
+                self._log(f"[INFO] 已处理 {progress_count}/{total_count} 个片段，可继续分析")
+                self.api_status.config(
+                    text=f"<< 进度: {progress_count}/{total_count} (可继续)",
+                    foreground='orange'
+                )
+            except Exception as e:
+                self._log(f"[ERROR] 读取进度文件失败: {e}")
 
         frames_dir = self.work_dir / "frames"
         if frames_dir.exists() and list(frames_dir.glob("*.png")):
@@ -853,7 +872,7 @@ class DramaNihongoGUI:
                 api_key=self.api_key_var.get().strip(),
                 api_url=self.api_url_var.get().strip(),
                 model=self.api_model_var.get().strip(),
-                timeout=400
+                timeout=600
             )
             if custom_prompt and not is_default:
                 analyzer.custom_system_prompt = custom_prompt
@@ -861,8 +880,26 @@ class DramaNihongoGUI:
             total = len(self.timeline_segments)
             batch_size = 5
 
+            progress_file = self.work_dir / "timeline_filled_progress.json"
             all_results = []
-            for i in range(0, total, batch_size):
+            start_idx = 0
+
+            if progress_file.exists():
+                try:
+                    with open(progress_file, 'r', encoding='utf-8') as f:
+                        saved_results = json.load(f)
+                    all_results = saved_results
+                    start_idx = len(all_results)
+                    self._log(f"[RESUME] 发现进度文件，已处理 {start_idx}/{total} 个片段")
+                except Exception as e:
+                    self._log(f"[WARN] 读取进度文件失败: {e}，从头开始")
+
+            if start_idx >= total:
+                self._log(f"[INFO] 所有片段已处理完成")
+            else:
+                self._log(f"[INFO] 从第 {start_idx + 1} 个片段继续处理...")
+
+            for i in range(start_idx, total, batch_size):
                 batch = self.timeline_segments[i:i + batch_size]
                 batch_num = i // batch_size + 1
                 total_batches = (total + batch_size - 1) // batch_size
@@ -870,6 +907,10 @@ class DramaNihongoGUI:
                 self._log(f"处理批次 {batch_num}/{total_batches} ({len(batch)}个片段)...")
                 results = analyzer.analyze_batch(batch)
                 all_results.extend(results)
+
+                with open(progress_file, 'w', encoding='utf-8') as f:
+                    json.dump(all_results, f, ensure_ascii=False, indent=2)
+                self._log(f"[SAVED] 进度已保存 ({len(all_results)}/{total})")
 
             for idx, seg in enumerate(self.timeline_segments):
                 if idx < len(all_results):
@@ -885,6 +926,10 @@ class DramaNihongoGUI:
             with open(filled_json, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
 
+            if progress_file.exists():
+                progress_file.unlink()
+                self._log(f"[CLEANUP] 已清理进度文件")
+
             self._log(f"[DONE] API 分析完成! 共 {len(all_results)} 个片段")
             self._log(f"[OUTPUT] 完整JSON: {filled_json.name}")
 
@@ -896,6 +941,9 @@ class DramaNihongoGUI:
 
         except Exception as e:
             self._log(f"[ERROR] API 分析失败: {e}")
+            import traceback
+            self._log(traceback.format_exc())
+            self._log(f"[INFO] 进度已保存，可重新运行继续处理")
             self.root.after(0, lambda: self.api_status.config(
                 text=f"!! 失败: {str(e)[:30]}", foreground='red'
             ))

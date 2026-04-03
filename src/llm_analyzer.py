@@ -8,7 +8,7 @@ from src.stt_processor import SubtitleSegment
 
 class LLMAnalyzer:
     def __init__(self, api_key: Optional[str] = None, api_url: Optional[str] = None,
-                 model: Optional[str] = None, timeout: int = 400):
+                 model: Optional[str] = None, timeout: int = 600):
         self.api_key = api_key or LLM_CONFIG["api_key"]
         self.api_url = api_url or LLM_CONFIG["api_url"]
         self.model = model or LLM_CONFIG["model"]
