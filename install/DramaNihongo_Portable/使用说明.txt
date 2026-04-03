@@ -1,0 +1,52 @@
+========================================
+  日剧解说生成器 - 使用说明
+========================================
+
+【运行方法】
+双击 DramaNihongo.exe 启动程序
+
+【首次使用】
+1. 确保已安装 FFmpeg 并添加到系统 PATH
+2. 如需 GPU 加速，请安装 CUDA
+3. 复制 secrets.example.json 为 secrets.json
+4. 在 secrets.json 中填入你的 API Key
+
+【FFmpeg 安装】
+1. 下载 FFmpeg: https://ffmpeg.org/download.html
+2. 解压到任意目录 (如 D:\ffmpeg)
+3. 将 bin 目录添加到系统 PATH:
+   - 右键"此电脑" -> 属性 -> 高级系统设置
+   - 环境变量 -> 系统变量 -> Path -> 新建
+   - 添加 FFmpeg 的 bin 目录路径
+
+【API 配置】
+在 secrets.json 中配置：
+{
+    "api_url": "https://api.siliconflow.cn/v1/chat/completions",
+    "api_key": "你的API密钥",
+    "model": "Qwen/Qwen2.5-72B-Instruct"
+}
+
+【功能说明】
+- 导入视频文件
+- 选择时间范围并裁剪
+- Whisper 日语识别
+- API 知识点分析
+- 渲染合成竖屏视频
+
+【输出格式】
+1080x1440 (3:4 竖屏)
+上半部分: 原视频 (1080x720)
+下半部分: 教学内容 (1080x720)
+
+【常见问题】
+Q: 提示找不到 FFmpeg
+A: 确保 FFmpeg 已安装并添加到系统 PATH
+
+Q: API 调用失败
+A: 检查 secrets.json 中的 API 配置是否正确
+
+Q: GPU 未被使用
+A: 确保已安装 CUDA 和 cuDNN，且显卡支持
+
+========================================
