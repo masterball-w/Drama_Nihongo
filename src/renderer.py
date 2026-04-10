@@ -53,19 +53,19 @@ class Renderer:
             print(f"Failed to load background image: {e}")
             return False
 
-    def _init_fonts(self):
-        font_size_large = int(self.height * 0.08)
-        font_size_medium = int(self.height * 0.06)
-        font_size_small = int(self.height * 0.045)
+    def _init_fonts(self, scale_factor: float = 1.0):
+        font_size_large = int(self.height * 0.07 * scale_factor)
+        font_size_medium = int(self.height * 0.05 * scale_factor)
+        font_size_small = int(self.height * 0.035 * scale_factor)
 
         try:
             if self.config.get("font_path_japanese"):
                 self.font_japanese = ImageFont.truetype(
-                    self.config["font_path_japanese"], font_size_large
+                    self.config["font_path_japanese"], max(10, font_size_large)
                 )
             else:
                 self.font_japanese = ImageFont.truetype(
-                    "C:/Windows/Fonts/msgothic.ttc", font_size_large
+                    "C:/Windows/Fonts/msgothic.ttc", max(10, font_size_large)
                 )
         except:
             self.font_japanese = ImageFont.load_default()
@@ -73,18 +73,18 @@ class Renderer:
         try:
             if self.config.get("font_path_chinese"):
                 self.font_chinese = ImageFont.truetype(
-                    self.config["font_path_chinese"], font_size_medium
+                    self.config["font_path_chinese"], max(10, font_size_medium)
                 )
             else:
                 self.font_chinese = ImageFont.truetype(
-                    "C:/Windows/Fonts/msyh.ttc", font_size_medium
+                    "C:/Windows/Fonts/msyh.ttc", max(10, font_size_medium)
                 )
         except:
             self.font_chinese = ImageFont.load_default()
 
         try:
             font_path = self.config.get("font_path_chinese") or "C:/Windows/Fonts/msyh.ttc"
-            self.font_small = ImageFont.truetype(font_path, font_size_small)
+            self.font_small = ImageFont.truetype(font_path, max(10, font_size_small))
         except:
             self.font_small = ImageFont.load_default()
 
@@ -123,33 +123,95 @@ class Renderer:
 
         return y
 
+    def _calculate_content_height(self, segment: SubtitleSegment, scale_factor: float, margin: int, content_width: int, col_width: int) -> float:
+        # Dummy draw just to compute bbox
+        img = Image.new('RGB', (1, 1))
+        draw = ImageDraw.Draw(img)
+        
+        self._init_fonts(scale_factor)
+        
+        y = self.height * 0.05 * scale_factor
+        y = self._draw_text_block(draw, segment.japanese_sentence, self.font_japanese, margin, y, content_width, "red")
+        
+        y += self.height * 0.02 * scale_factor
+        y = self._draw_text_block(draw, segment.chinese_translation, self.font_chinese, margin, y, content_width, "red")
+        
+        y += self.height * 0.03 * scale_factor
+        
+        # Word column height
+        vocab_y = y
+        vocab_y += self.height * 0.04 * scale_factor # 【单词】 header
+        for vocab in segment.vocabulary[:4]:
+            word_text = f"• {vocab.get('word', '')} ({vocab.get('kana', '')})"
+            word_lines = self._wrap_text(word_text, self.font_small, col_width - 10)
+            for _ in word_lines[:2]:
+                vocab_y += self.height * 0.04 * scale_factor
+            
+            meaning_text = vocab.get('meaning', '')
+            if meaning_text:
+                meaning_lines = self._wrap_text(meaning_text, self.font_small, col_width - 20)
+                for _ in meaning_lines[:2]:
+                    vocab_y += self.height * 0.035 * scale_factor
+            vocab_y += self.height * 0.02 * scale_factor
+
+        # Grammar column height
+        grammar_y = y
+        grammar_y += self.height * 0.04 * scale_factor # 【语法】 header
+        for gram in segment.grammar[:2]:
+            pattern_text = f"• {gram.get('pattern', '')}"
+            pattern_lines = self._wrap_text(pattern_text, self.font_small, col_width - 10)
+            for _ in pattern_lines[:2]:
+                grammar_y += self.height * 0.04 * scale_factor
+            
+            explanation = gram.get('explanation', '')
+            if explanation:
+                exp_lines = self._wrap_text(explanation, self.font_small, col_width - 20)
+                for _ in exp_lines[:3]:
+                    grammar_y += self.height * 0.035 * scale_factor
+            grammar_y += self.height * 0.02 * scale_factor
+            
+        return max(vocab_y, grammar_y) + margin
+
     def render_frame(self, segment: SubtitleSegment, output_path: Optional[Path] = None) -> Path:
+        margin = int(self.width * 0.04)
+        content_width = self.width - 2 * margin
+        col_gap = int(self.width * 0.03)
+        col_width = (content_width - col_gap) // 2
+
+        scale_factor = 1.0
+        # Auto-adjust scale down if content exceeds height
+        max_allowed_height = self.height
+        while scale_factor > 0.4:
+            needed_height = self._calculate_content_height(segment, scale_factor, margin, content_width, col_width)
+            if needed_height <= max_allowed_height:
+                break
+            scale_factor -= 0.05
+            
+        # Re-init fonts with the final decided scale factor
+        self._init_fonts(scale_factor)
+
         if self.bg_image:
             img = self.bg_image.copy()
         else:
             img = Image.new('RGB', (self.width, self.height), self.config["bg_color"])
         draw = ImageDraw.Draw(img)
 
-        margin = int(self.width * 0.04)
-        content_width = self.width - 2 * margin
-        col_gap = int(self.width * 0.03)
-        col_width = (content_width - col_gap) // 2
-
-        y = int(self.height * 0.05)
+        # Scale vertical spacings down using the calculated scale factor
+        y = int(self.height * 0.05 * scale_factor)
 
         y = self._draw_text_block(
             draw, segment.japanese_sentence, self.font_japanese,
             margin, y, content_width, self.config["text_color_japanese"]
         )
 
-        y += int(self.height * 0.04)
+        y += int(self.height * 0.02 * scale_factor)
 
         y = self._draw_text_block(
             draw, segment.chinese_translation, self.font_chinese,
             margin, y, content_width, self.config["text_color_chinese"]
         )
 
-        y += int(self.height * 0.06)
+        y += int(self.height * 0.03 * scale_factor)
 
         vocab_x = margin
         vocab_y = y
@@ -161,13 +223,13 @@ class Renderer:
             font=self.font_small,
             fill=self.config["text_color_vocabulary"]
         )
-        vocab_y += int(self.height * 0.05)
+        vocab_y += int(self.height * 0.04 * scale_factor)
 
         vocab_content_color = self.config.get("text_color_vocabulary_content", 
                                                self.config.get("text_color_vocabulary", "#ffffff"))
 
         for vocab in segment.vocabulary[:4]:
-            if vocab_y >= vocab_max_y - int(self.height * 0.08):
+            if vocab_y >= vocab_max_y - int(self.height * 0.06 * scale_factor):
                 break
 
             word_text = f"• {vocab.get('word', '')} ({vocab.get('kana', '')})"
@@ -176,7 +238,7 @@ class Renderer:
                 if vocab_y >= vocab_max_y:
                     break
                 draw.text((vocab_x, vocab_y), line, font=self.font_small, fill=vocab_content_color)
-                vocab_y += int(self.height * 0.055)
+                vocab_y += int(self.height * 0.04 * scale_factor)
 
             meaning_text = vocab.get('meaning', '')
             if meaning_text and vocab_y < vocab_max_y:
@@ -185,9 +247,9 @@ class Renderer:
                     if vocab_y >= vocab_max_y:
                         break
                     draw.text((vocab_x + 10, vocab_y), line, font=self.font_small, fill=vocab_content_color)
-                    vocab_y += int(self.height * 0.045)
+                    vocab_y += int(self.height * 0.035 * scale_factor)
 
-            vocab_y += int(self.height * 0.03)
+            vocab_y += int(self.height * 0.02 * scale_factor)
 
         grammar_x = margin + col_width + col_gap
         grammar_y = y
@@ -199,13 +261,13 @@ class Renderer:
             font=self.font_small,
             fill=self.config["text_color_grammar"]
         )
-        grammar_y += int(self.height * 0.05)
+        grammar_y += int(self.height * 0.04 * scale_factor)
 
         grammar_content_color = self.config.get("text_color_grammar_content",
                                                 self.config.get("text_color_grammar", "#ffffff"))
 
         for gram in segment.grammar[:2]:
-            if grammar_y >= grammar_max_y - int(self.height * 0.1):
+            if grammar_y >= grammar_max_y - int(self.height * 0.06 * scale_factor):
                 break
 
             pattern_text = f"• {gram.get('pattern', '')}"
@@ -214,7 +276,7 @@ class Renderer:
                 if grammar_y >= grammar_max_y:
                     break
                 draw.text((grammar_x, grammar_y), line, font=self.font_small, fill=grammar_content_color)
-                grammar_y += int(self.height * 0.055)
+                grammar_y += int(self.height * 0.04 * scale_factor)
 
             explanation = gram.get('explanation', '')
             if explanation and grammar_y < grammar_max_y:
@@ -223,9 +285,9 @@ class Renderer:
                     if grammar_y >= grammar_max_y:
                         break
                     draw.text((grammar_x + 10, grammar_y), line, font=self.font_small, fill=grammar_content_color)
-                    grammar_y += int(self.height * 0.045)
+                    grammar_y += int(self.height * 0.035 * scale_factor)
 
-            grammar_y += int(self.height * 0.035)
+            grammar_y += int(self.height * 0.02 * scale_factor)
 
         if output_path is None:
             output_path = self.output_dir / f"frame_{segment.id:04d}.png"
