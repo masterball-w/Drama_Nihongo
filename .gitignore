@@ -52,9 +52,7 @@ output/
 
 # Generated files
 frames/
-*.png
-*.jpg
-*.jpeg
+
 
 # Logs
 *.log
@@ -63,5 +61,4 @@ frames/
 .DS_Store
 Thumbs.db
 
-# Custom prompt (may contain user preferences)
-custom_prompt.txt
+
