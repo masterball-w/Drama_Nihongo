@@ -1,0 +1,22 @@
+{
+  "id": "classroom_white",
+  "name": "教室白",
+  "description": "明亮教学风格，适合知识讲解",
+  "render": {
+    "bg_color": "#f7f5f0",
+    "bg_overlay_opacity": 0.15,
+    "card_bg_color": "#1a3a5c",
+    "card_opacity": 0.06,
+    "divider_color": "#1a3a5c",
+    "divider_opacity": 0.2,
+    "text_color_japanese": "#1a1a2e",
+    "text_color_chinese": "#2c5282",
+    "text_color_vocabulary": "#b7791f",
+    "text_color_vocabulary_content": "#2d3748",
+    "text_color_grammar": "#276749",
+    "text_color_grammar_content": "#2d3748",
+    "text_color_highlight": "#b7791f",
+    "silent_text": "···",
+    "silent_text_color": "#a0aec0"
+  }
+}

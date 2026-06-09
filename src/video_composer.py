@@ -11,7 +11,7 @@ from moviepy.editor import (
     VideoFileClip, ImageClip, CompositeVideoClip,
     concatenate_videoclips, clips_array
 )
-from src.config import VIDEO_CONFIG, OUTPUT_DIR, TEMP_DIR, OUTPUT_CONFIG
+from src.config import VIDEO_CONFIG, OUTPUT_DIR, TEMP_DIR, OUTPUT_CONFIG, VIDEO_TRANSITION_CONFIG
 from src.stt_processor import SubtitleSegment
 
 
@@ -24,9 +24,13 @@ class VideoComposer:
 
     def _create_bottom_video(self, segments: List[SubtitleSegment],
                              frame_dir: Path, silent_frame_path: Path,
-                             total_duration: float) -> VideoFileClip:
+                             total_duration: float,
+                             crossfade_duration: float = None) -> VideoFileClip:
         clips = []
         current_time = 0.0
+        crossfade = crossfade_duration
+        if crossfade is None:
+            crossfade = VIDEO_TRANSITION_CONFIG.get("crossfade_duration", 0.0)
 
         frame_dir = Path(frame_dir)
 
@@ -42,6 +46,8 @@ class VideoComposer:
             if frame_path.exists():
                 duration = segment.end_time - segment.start_time
                 clip = ImageClip(str(frame_path), duration=duration)
+                if crossfade > 0 and len(clips) > 0 and duration > crossfade:
+                    clip = clip.crossfadein(crossfade)
                 clips.append(clip)
                 current_time = segment.end_time
 
@@ -53,7 +59,10 @@ class VideoComposer:
         if not clips:
             return None
 
-        bottom_video = concatenate_videoclips(clips, method="compose")
+        if crossfade > 0 and len(clips) > 1:
+            bottom_video = concatenate_videoclips(clips, method="compose", padding=-crossfade)
+        else:
+            bottom_video = concatenate_videoclips(clips, method="compose")
 
         return bottom_video
 

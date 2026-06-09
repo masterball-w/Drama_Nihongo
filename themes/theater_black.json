@@ -1,0 +1,22 @@
+{
+  "id": "theater_black",
+  "name": "剧场黑",
+  "description": "深灰沉浸风格，适合日剧解说",
+  "render": {
+    "bg_color": "#14141f",
+    "bg_overlay_opacity": 0.45,
+    "card_bg_color": "#ffffff",
+    "card_opacity": 0.08,
+    "divider_color": "#ffffff",
+    "divider_opacity": 0.12,
+    "text_color_japanese": "#f5f0e8",
+    "text_color_chinese": "#c9b896",
+    "text_color_vocabulary": "#e8b86d",
+    "text_color_vocabulary_content": "#ddd5c8",
+    "text_color_grammar": "#8fbc8f",
+    "text_color_grammar_content": "#ddd5c8",
+    "text_color_highlight": "#e8b86d",
+    "silent_text": "···",
+    "silent_text_color": "#666666"
+  }
+}

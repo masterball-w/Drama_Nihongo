@@ -1,6 +1,7 @@
 import os
 import site
 import json
+import shutil
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.parent.absolute()
@@ -10,8 +11,41 @@ OUTPUT_DIR = BASE_DIR / "output"
 TEMP_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 
-FFMPEG_PATH = r"C:\Users\Administrator.DESKTOP-2L6B2TM\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1-full_build\bin"
-os.environ["PATH"] = FFMPEG_PATH + os.pathsep + os.environ.get("PATH", "")
+def _discover_ffmpeg_bin_dir() -> str:
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    search_dirs = []
+
+    for path_part in os.environ.get("PATH", "").split(os.pathsep):
+        if path_part:
+            search_dirs.append(Path(path_part))
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        search_dirs.append(Path(local_app) / "Microsoft" / "WinGet" / "Links")
+
+    program_files = os.environ.get("ProgramFiles", "")
+    if program_files:
+        search_dirs.extend([
+            Path(program_files) / "ffmpeg" / "bin",
+            Path(program_files) / "FFmpeg" / "bin",
+        ])
+
+    for directory in search_dirs:
+        if (directory / exe_name).exists():
+            return str(directory)
+
+    found = shutil.which("ffmpeg")
+    if found:
+        return str(Path(found).parent)
+
+    return ""
+
+
+FFMPEG_PATH = _discover_ffmpeg_bin_dir()
+if FFMPEG_PATH:
+    os.environ["PATH"] = FFMPEG_PATH + os.pathsep + os.environ.get("PATH", "")
+else:
+    print("[WARN] FFmpeg not found in PATH. Video processing may fail.")
 
 CUDA_PATHS = []
 for p in site.getsitepackages():
@@ -62,10 +96,24 @@ RENDER_CONFIG = {
     "font_path_japanese": None,
     "font_path_chinese": None,
     "bg_color": "#1a1a2e",
+    "bg_overlay_opacity": 0.35,
+    "card_bg_color": "#ffffff",
+    "card_opacity": 0.08,
+    "divider_color": "#ffffff",
+    "divider_opacity": 0.12,
     "text_color_japanese": "#ffffff",
     "text_color_chinese": "#00d9ff",
     "text_color_vocabulary": "#ffd700",
+    "text_color_vocabulary_content": "#e8e8e8",
     "text_color_grammar": "#98fb98",
+    "text_color_grammar_content": "#e8e8e8",
+    "text_color_highlight": "#ffd700",
+    "silent_text": "···",
+    "silent_text_color": "#666666",
+}
+
+VIDEO_TRANSITION_CONFIG = {
+    "crossfade_duration": 0.2,
 }
 
 OUTPUT_CONFIG = {

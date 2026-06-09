@@ -11,10 +11,18 @@ import json
 import subprocess
 from pathlib import Path
 
-from src.config import WHISPER_CONFIG, LLM_CONFIG, TEMP_DIR, OUTPUT_DIR
+from src.config import WHISPER_CONFIG, LLM_CONFIG, TEMP_DIR, OUTPUT_DIR, OUTPUT_CONFIG
 from src.audio_extractor import AudioExtractor
 from src.stt_processor import STTProcessor, SubtitleSegment
 from src.llm_analyzer import LLMAnalyzer
+from src.theme import list_themes, load_theme, get_render_config, DEFAULT_THEME_ID
+from src.srt_exporter import export_srt
+from src.preview_helper import (
+    extract_video_frame, compose_vertical_preview, resolve_preview_video_path
+)
+from src.trim_preview_player import TrimPreviewPanel
+from src.range_slider import RangeSlider
+from src.subtitle_importer import parse_subtitle_file, filter_cues_to_segments
 
 
 DEFAULT_SYSTEM_PROMPT = """你是一个专业的日语教师。我将提供一组日语视频字幕，请结合上下文，为每一句提供精准的中文翻译、提取核心单词（给出假名和中文意思），并提取1-2个核心语法进行简要讲解。
@@ -48,6 +56,13 @@ class DramaNihongoGUI:
         self.trim_start_saved = 0.0
         self.trim_end_saved = 0.0
         self.original_video_path_saved = None
+        self.current_theme_id = DEFAULT_THEME_ID
+        self._theme_map = {}
+
+        self.subtitle_file_path = None
+        self.raw_subtitle_cues = []
+        self.subtitle_time_offset = 0.0
+        self.subtitle_applied = False
 
         self.api_url_var = tk.StringVar(value=LLM_CONFIG["api_url"])
         self.api_key_var = tk.StringVar(value=LLM_CONFIG["api_key"])
@@ -61,6 +76,7 @@ class DramaNihongoGUI:
         self._create_widgets()
         self._bind_events()
         self._load_saved_prompt()
+        self._apply_selected_theme()
 
     def _create_styles(self):
         style = ttk.Style()
@@ -100,6 +116,7 @@ class DramaNihongoGUI:
         right_canvas.bind_all("<MouseWheel>", _on_mousewheel)
 
         self._create_video_section(left_panel)
+        self._create_subtitle_section(left_panel)
         self._create_timeline_section(left_panel)
         self._create_log_section(left_panel)
         self._create_api_config(right_panel)
@@ -148,43 +165,81 @@ class DramaNihongoGUI:
                                                 foreground='#666')
         self.resource_status_label.pack(side=tk.LEFT)
 
+    def _create_subtitle_section(self, parent):
+        subtitle_frame = ttk.LabelFrame(parent, text="字幕导入 (可跳过 Whisper)", padding="8")
+        subtitle_frame.pack(fill=tk.X, pady=(0, 8))
+
+        row1 = ttk.Frame(subtitle_frame)
+        row1.pack(fill=tk.X)
+
+        ttk.Button(row1, text="[导入字幕]", command=self.import_subtitle_file,
+                   style='Action.TButton').pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(row1, text="[应用字幕]", command=self.apply_subtitle_timeline,
+                   style='Action.TButton').pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(row1, text="清除", command=self.clear_subtitle_file,
+                   style='Small.TButton').pack(side=tk.LEFT)
+
+        self.subtitle_label = ttk.Label(row1, text="未导入字幕", style='Info.TLabel')
+        self.subtitle_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
+
+        row2 = ttk.Frame(subtitle_frame)
+        row2.pack(fill=tk.X, pady=(6, 0))
+
+        ttk.Label(row2, text="时间轴偏移(秒):", width=14).pack(side=tk.LEFT)
+        self.subtitle_offset_var = tk.DoubleVar(value=0.0)
+        offset_spin = ttk.Spinbox(
+            row2, from_=-30.0, to=30.0, increment=0.1,
+            textvariable=self.subtitle_offset_var, width=8,
+        )
+        offset_spin.pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(row2, text="应用偏移", command=self.apply_subtitle_offset,
+                   style='Small.TButton').pack(side=tk.LEFT, padx=(0, 8))
+
+        self.subtitle_status_label = ttk.Label(
+            row2, text="支持 SRT / ASS / VTT，导入后按裁剪范围自动提取",
+            foreground='#666', font=('Microsoft YaHei', 8)
+        )
+        self.subtitle_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
     def _create_timeline_section(self, parent):
-        timeline_frame = ttk.LabelFrame(parent, text="时间轴剪切 (拖动滑块选择片段)", padding="8")
+        timeline_frame = ttk.LabelFrame(parent, text="时间轴剪切", padding="8")
         timeline_frame.pack(fill=tk.X, pady=(0, 8))
 
-        slider_frame = ttk.Frame(timeline_frame)
-        slider_frame.pack(fill=tk.X)
+        self._trim_preview_panel = TrimPreviewPanel(timeline_frame)
 
-        self.start_var = tk.DoubleVar(value=0)
-        self.end_var = tk.DoubleVar(value=0)
+        range_header = ttk.Frame(timeline_frame)
+        range_header.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(range_header, text="裁剪范围:", font=('Microsoft YaHei', 9, 'bold')).pack(side=tk.LEFT)
 
-        start_frame = ttk.Frame(slider_frame)
-        start_frame.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(start_frame, text="起点:").pack(side=tk.LEFT)
-        self.start_slider = ttk.Scale(start_frame, from_=0, to=100,
-                                      variable=self.start_var, orient=tk.HORIZONTAL,
-                                      command=self._on_start_change)
-        self.start_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 5))
-        self.start_time_label = ttk.Label(start_frame, text="00:00", width=8)
+        self.range_slider = RangeSlider(
+            timeline_frame,
+            duration=100.0,
+            min_gap=1.0,
+            command=self._on_range_change,
+        )
+        self.range_slider.pack(fill=tk.X, pady=(0, 4))
+
+        time_row = ttk.Frame(timeline_frame)
+        time_row.pack(fill=tk.X, pady=(0, 6))
+        self.start_time_label = ttk.Label(time_row, text="起点 00:00", width=14)
         self.start_time_label.pack(side=tk.LEFT)
+        self.range_duration_label = ttk.Label(
+            time_row, text="片段 00:00", foreground='#0066cc',
+            font=('Microsoft YaHei', 9, 'bold'), anchor=tk.CENTER
+        )
+        self.range_duration_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.end_time_label = ttk.Label(time_row, text="终点 00:00", width=14, anchor=tk.E)
+        self.end_time_label.pack(side=tk.RIGHT)
 
-        end_frame = ttk.Frame(slider_frame)
-        end_frame.pack(fill=tk.X)
-        ttk.Label(end_frame, text="终点:").pack(side=tk.LEFT)
-        self.end_slider = ttk.Scale(end_frame, from_=0, to=100,
-                                    variable=self.end_var, orient=tk.HORIZONTAL,
-                                    command=self._on_end_change)
-        self.end_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 5))
-        self.end_time_label = ttk.Label(end_frame, text="00:00", width=8)
-        self.end_time_label.pack(side=tk.LEFT)
-
-        preview_btn_frame = ttk.Frame(timeline_frame)
-        preview_btn_frame.pack(fill=tk.X, pady=(4, 0))
-        self.btn_confirm_clip = ttk.Button(preview_btn_frame, text="[确认裁剪]",
-                   command=self.confirm_clip)
+        action_frame = ttk.Frame(timeline_frame)
+        action_frame.pack(fill=tk.X)
+        self.btn_confirm_clip = ttk.Button(
+            action_frame, text="[确认裁剪]", command=self.confirm_clip, style='Action.TButton'
+        )
         self.btn_confirm_clip.pack(side=tk.LEFT)
-        self.clip_status_label = ttk.Label(preview_btn_frame, text="", foreground='#27ae60',
-                                           font=('Microsoft YaHei', 9))
+        self.clip_status_label = ttk.Label(
+            action_frame, text="", foreground='#27ae60', font=('Microsoft YaHei', 9)
+        )
         self.clip_status_label.pack(side=tk.LEFT, padx=(8, 0))
 
     def _create_log_section(self, parent):
@@ -260,6 +315,16 @@ class DramaNihongoGUI:
         sep2 = ttk.Separator(action_frame, orient='horizontal')
         sep2.pack(fill=tk.X, pady=8)
 
+        self.btn_proofread = ttk.Button(action_frame, text="[Step 2.5] 人工校对修正",
+                                         command=self.open_proofread_window, style='Action.TButton')
+        self.btn_proofread.pack(fill=tk.X, pady=(0, 3))
+        self.proofread_status = ttk.Label(action_frame, text="-- 可选步骤 --",
+                                           style='Status.TLabel', foreground='gray')
+        self.proofread_status.pack(anchor=tk.W, padx=(4, 0))
+
+        sep3 = ttk.Separator(action_frame, orient='horizontal')
+        sep3.pack(fill=tk.X, pady=8)
+
         self.btn_render = ttk.Button(action_frame, text="[Step 3] 渲染并合成视频",
                                       command=self.render_and_compose, style='Action.TButton')
         self.btn_render.pack(fill=tk.X, pady=(0, 3))
@@ -294,6 +359,28 @@ class DramaNihongoGUI:
                    style='Small.TButton').pack(side=tk.LEFT)
 
     def _create_bg_section(self, parent):
+        theme_frame = ttk.LabelFrame(parent, text="视觉主题模板", padding="8")
+        theme_frame.pack(fill=tk.X, pady=(0, 8))
+
+        theme_row = ttk.Frame(theme_frame)
+        theme_row.pack(fill=tk.X)
+
+        ttk.Label(theme_row, text="主题:", width=8).pack(side=tk.LEFT)
+        self.theme_var = tk.StringVar()
+        self.theme_combo = ttk.Combobox(theme_row, textvariable=self.theme_var,
+                                        state="readonly", width=28)
+        self.theme_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
+        self.theme_combo.bind("<<ComboboxSelected>>", self._on_theme_selected)
+
+        ttk.Button(theme_row, text="应用", command=self._apply_selected_theme,
+                   style='Small.TButton').pack(side=tk.LEFT)
+
+        self.theme_desc_label = ttk.Label(theme_frame, text="", foreground='#666',
+                                          font=('Microsoft YaHei', 8))
+        self.theme_desc_label.pack(fill=tk.X, pady=(4, 0))
+
+        self._init_theme_selector()
+
         bg_frame = ttk.LabelFrame(parent, text="背景图片设置 (自动裁切为3:2)", padding="8")
         bg_frame.pack(fill=tk.X)
 
@@ -402,6 +489,11 @@ class DramaNihongoGUI:
         ttk.Button(preview_frame, text="打开预览窗口", command=self.open_preview_window,
                    style='Action.TButton').pack(fill=tk.X, pady=(4, 0))
 
+        export_row = ttk.Frame(preview_frame)
+        export_row.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(export_row, text="导出 SRT 字幕", command=self.export_srt_file,
+                   style='Small.TButton').pack(side=tk.LEFT)
+
     def _bind_events(self):
         self.prompt_text.bind('<KeyRelease>', self._on_prompt_change)
 
@@ -411,6 +503,104 @@ class DramaNihongoGUI:
             self.prompt_mode_label.config(text="(默认)", foreground='#666')
         else:
             self.prompt_mode_label.config(text="(自定义)", foreground='#d35400')
+
+    def _init_theme_selector(self):
+        themes = list_themes()
+        display_names = []
+        self._theme_map = {}
+        for theme in themes:
+            display = f"{theme['name']}"
+            display_names.append(display)
+            self._theme_map[display] = theme['id']
+        if not display_names:
+            display_names = ["默认"]
+            self._theme_map["默认"] = DEFAULT_THEME_ID
+        self.theme_combo['values'] = display_names
+        default_display = next(
+            (d for d, tid in self._theme_map.items() if tid == DEFAULT_THEME_ID),
+            display_names[0]
+        )
+        self.theme_var.set(default_display)
+        self._update_theme_description(self._theme_map.get(default_display, DEFAULT_THEME_ID))
+
+    def _update_theme_description(self, theme_id: str):
+        try:
+            theme = load_theme(theme_id)
+            self.theme_desc_label.config(text=theme.get("description", ""))
+        except FileNotFoundError:
+            self.theme_desc_label.config(text="")
+
+    def _on_theme_selected(self, event=None):
+        display = self.theme_var.get()
+        theme_id = self._theme_map.get(display, DEFAULT_THEME_ID)
+        self._update_theme_description(theme_id)
+
+    def _apply_selected_theme(self):
+        display = self.theme_var.get()
+        theme_id = self._theme_map.get(display, DEFAULT_THEME_ID)
+        try:
+            theme = load_theme(theme_id)
+            render = theme["render"]
+            self.current_theme_id = theme_id
+
+            color_map = {
+                "japanese": "text_color_japanese",
+                "chinese": "text_color_chinese",
+                "vocabulary": "text_color_vocabulary",
+                "grammar": "text_color_grammar",
+            }
+            for ui_key, render_key in color_map.items():
+                if render_key in render:
+                    self.text_colors[ui_key].set(render[render_key])
+                    self.color_labels[ui_key].config(bg=render[render_key])
+                    getattr(self, f"_{ui_key}_hex_label").config(text=render[render_key])
+
+            self._log(f"[THEME] 已应用主题: {theme.get('name', theme_id)}")
+            self._update_theme_description(theme_id)
+        except Exception as e:
+            messagebox.showerror("错误", f"应用主题失败: {e}")
+
+    def _get_renderer_config(self) -> dict:
+        overrides = {
+            "text_color_japanese": self.text_colors["japanese"].get(),
+            "text_color_chinese": self.text_colors["chinese"].get(),
+            "text_color_vocabulary": self.text_colors["vocabulary"].get(),
+            "text_color_grammar": self.text_colors["grammar"].get(),
+        }
+        return get_render_config(self.current_theme_id, overrides)
+
+    def _create_renderer(self, output_dir: Path) -> "Renderer":
+        from src.renderer import Renderer
+        renderer = Renderer(vertical_mode=True, output_dir=output_dir, config=self._get_renderer_config())
+        if self.bg_image_path:
+            renderer.set_background_image(str(self.bg_image_path))
+        return renderer
+
+    def export_srt_file(self):
+        segments = self.analyzed_segments or self.timeline_segments
+        if not segments:
+            messagebox.showwarning("提示", "请先完成语音识别或 API 分析")
+            return
+
+        default_name = "subtitles.srt"
+        if self.work_dir:
+            default_name = f"{self.work_dir.name}.srt"
+
+        save_path = filedialog.asksaveasfilename(
+            title="导出 SRT 字幕",
+            defaultextension=".srt",
+            initialfile=default_name,
+            filetypes=[("SRT 字幕", "*.srt"), ("所有文件", "*.*")]
+        )
+        if not save_path:
+            return
+
+        try:
+            export_srt(segments, Path(save_path), mode="bilingual")
+            self._log(f"[EXPORT] SRT 字幕已导出: {Path(save_path).name}")
+            messagebox.showinfo("成功", f"字幕已导出:\n{save_path}")
+        except Exception as e:
+            messagebox.showerror("错误", f"导出失败: {e}")
 
     def _load_saved_prompt(self):
         if PROMPT_SAVE_FILE.exists():
@@ -503,6 +693,200 @@ class DramaNihongoGUI:
     def clear_log(self):
         self.log_text.delete('1.0', tk.END)
 
+    def import_subtitle_file(self):
+        path = filedialog.askopenfilename(
+            title="选择字幕文件",
+            filetypes=[
+                ("字幕文件", "*.srt *.ass *.ssa *.vtt"),
+                ("SRT 字幕", "*.srt"),
+                ("ASS/SSA 字幕", "*.ass *.ssa"),
+                ("VTT 字幕", "*.vtt"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if not path:
+            return
+
+        try:
+            self.subtitle_file_path = Path(path)
+            self.raw_subtitle_cues = parse_subtitle_file(self.subtitle_file_path)
+            self.subtitle_time_offset = float(self.subtitle_offset_var.get())
+            self.subtitle_applied = False
+
+            self.subtitle_label.config(
+                text=f"[已导入] {self.subtitle_file_path.name} ({len(self.raw_subtitle_cues)} 条)",
+                foreground='#27ae60',
+            )
+            self.subtitle_status_label.config(
+                text=f"已解析 {len(self.raw_subtitle_cues)} 条字幕，请设置裁剪范围后点击「应用字幕」",
+                foreground='#0066cc',
+            )
+            self._log(f"[SUB] 字幕已导入: {self.subtitle_file_path.name} ({len(self.raw_subtitle_cues)} 条)")
+
+            if self.video_path and self.trim_end > self.trim_start:
+                self.apply_subtitle_timeline()
+        except Exception as e:
+            self.subtitle_file_path = None
+            self.raw_subtitle_cues = []
+            self.subtitle_applied = False
+            self.subtitle_label.config(text="导入失败", foreground='red')
+            messagebox.showerror("字幕导入失败", str(e))
+            self._log(f"[ERROR] 字幕导入失败: {e}")
+
+    def clear_subtitle_file(self):
+        self.subtitle_file_path = None
+        self.raw_subtitle_cues = []
+        self.subtitle_applied = False
+        self.subtitle_time_offset = 0.0
+        self.subtitle_offset_var.set(0.0)
+        self.subtitle_label.config(text="未导入字幕", foreground='black')
+        self.subtitle_status_label.config(
+            text="支持 SRT / ASS / VTT，导入后按裁剪范围自动提取",
+            foreground='#666',
+        )
+        self._log("[SUB] 已清除字幕")
+
+    def apply_subtitle_offset(self):
+        if not self.raw_subtitle_cues:
+            messagebox.showwarning("提示", "请先导入字幕文件")
+            return
+        self.subtitle_time_offset = float(self.subtitle_offset_var.get())
+        self._log(f"[SUB] 时间轴偏移已设为 {self.subtitle_time_offset:+.2f}s")
+        if self.video_path and self.trim_end > self.trim_start:
+            self.apply_subtitle_timeline()
+
+    def _ensure_work_dir(self):
+        if self.work_dir and self.work_dir.exists():
+            return self.work_dir
+
+        if not self.video_path:
+            raise RuntimeError("请先导入视频")
+
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.work_dir = TEMP_DIR / f"{self.video_path.stem}_{timestamp}"
+        self.work_dir.mkdir(exist_ok=True, parents=True)
+        self.workdir_label.config(text=self.work_dir.name, foreground='#27ae60')
+        self._log(f"[WORKDIR] 已创建工作目录: {self.work_dir}")
+        return self.work_dir
+
+    def apply_subtitle_timeline(self):
+        if not self.raw_subtitle_cues:
+            messagebox.showwarning("提示", "请先导入字幕文件")
+            return
+        if not self.video_path:
+            messagebox.showwarning("提示", "请先导入视频")
+            return
+        if self.trim_end - self.trim_start < 0.1:
+            messagebox.showwarning("提示", "请先设置有效的裁剪范围")
+            return
+
+        try:
+            self.subtitle_time_offset = float(self.subtitle_offset_var.get())
+            work_dir = self._ensure_work_dir()
+
+            self.timeline_segments = filter_cues_to_segments(
+                self.raw_subtitle_cues,
+                self.trim_start,
+                self.trim_end,
+                offset=self.subtitle_time_offset,
+            )
+
+            if not self.timeline_segments:
+                messagebox.showwarning(
+                    "提示",
+                    f"裁剪范围 {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)} "
+                    f"内未匹配到字幕。\n可尝试调整裁剪范围或时间轴偏移。"
+                )
+                self.subtitle_status_label.config(text="当前裁剪范围内无匹配字幕", foreground='orange')
+                return
+
+            stt = STTProcessor(output_dir=work_dir)
+            timeline_json = work_dir / "timeline.json"
+            stt.save_timeline(self.timeline_segments, timeline_json)
+
+            meta = {
+                "subtitle_file": str(self.subtitle_file_path),
+                "trim_start": self.trim_start,
+                "trim_end": self.trim_end,
+                "offset": self.subtitle_time_offset,
+                "segment_count": len(self.timeline_segments),
+            }
+            with open(work_dir / "subtitle_meta.json", "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+
+            self.trim_start_saved = self.trim_start
+            self.trim_end_saved = self.trim_end
+            self.original_video_path_saved = self.video_path
+            self.subtitle_applied = True
+            self.analyzed_segments = []
+
+            has_prefilled = sum(1 for s in self.timeline_segments if s.chinese_translation)
+            self._log(f"\n{'='*50}")
+            self._log(f"[SUB] 字幕已应用到时间轴")
+            self._log(f"裁剪范围: {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)}")
+            self._log(f"时间轴偏移: {self.subtitle_time_offset:+.2f}s")
+            self._log(f"匹配片段: {len(self.timeline_segments)} 条")
+            if has_prefilled:
+                self._log(f"其中 {has_prefilled} 条已含中文字幕")
+
+            self.whisper_status.config(
+                text=f"<< 已跳过 ({len(self.timeline_segments)}段, 字幕)",
+                foreground='green',
+            )
+            self.subtitle_status_label.config(
+                text=f"已应用 {len(self.timeline_segments)} 条 (偏移 {self.subtitle_time_offset:+.1f}s)",
+                foreground='#27ae60',
+            )
+            self.preview_info_label.config(
+                text=f"字幕已就绪 ({len(self.timeline_segments)}段)，可执行 Step 2",
+                foreground='#27ae60',
+            )
+            self.api_status.config(text="-- 等待执行 --", foreground='gray')
+            messagebox.showinfo(
+                "成功",
+                f"已根据裁剪范围提取 {len(self.timeline_segments)} 条字幕。\n可直接执行 Step 2 API 分析。"
+            )
+        except Exception as e:
+            messagebox.showerror("错误", f"应用字幕失败: {e}")
+            self._log(f"[ERROR] 应用字幕失败: {e}")
+
+    def _reapply_subtitle_if_loaded(self):
+        if not self.raw_subtitle_cues or not self.video_path:
+            return
+        if self.trim_end - self.trim_start < 0.1:
+            return
+
+        prev_count = len(self.timeline_segments)
+        self.timeline_segments = filter_cues_to_segments(
+            self.raw_subtitle_cues,
+            self.trim_start,
+            self.trim_end,
+            offset=self.subtitle_time_offset,
+        )
+
+        count = len(self.timeline_segments)
+        if self.subtitle_applied:
+            self.analyzed_segments = []
+            if self.work_dir:
+                stt = STTProcessor(output_dir=self.work_dir)
+                stt.save_timeline(self.timeline_segments, self.work_dir / "timeline.json")
+
+            self.whisper_status.config(
+                text=f"<< 已跳过 ({count}段, 字幕)",
+                foreground='green',
+            )
+            self.subtitle_status_label.config(
+                text=f"已更新 {count} 条 (偏移 {self.subtitle_time_offset:+.1f}s)",
+                foreground='#27ae60',
+            )
+            self._log(f"[SUB] 裁剪范围变化，字幕已重新匹配: {prev_count} -> {count} 条")
+        else:
+            self.subtitle_status_label.config(
+                text=f"预览匹配 {count} 条 (偏移 {self.subtitle_time_offset:+.1f}s)，点击「应用字幕」确认",
+                foreground='#0066cc',
+            )
+
     def _format_time(self, seconds):
         mins = int(seconds // 60)
         secs = int(seconds % 60)
@@ -519,32 +903,48 @@ class DramaNihongoGUI:
         self.video_path = Path(path)
         self.is_loaded_from_workdir = False
         self.clipped_video_path = None
+        self.clear_subtitle_file()
         self.video_label.config(text=self.video_path.name)
         self.clip_status_label.config(text="")
 
-        extractor = AudioExtractor()
-        info = extractor.get_video_info(self.video_path)
-        self.video_duration = info['duration']
+        try:
+            extractor = AudioExtractor()
+            info = extractor.get_video_info(self.video_path)
+            self.video_duration = info['duration']
+            if self.video_duration <= 0:
+                raise ValueError("无法获取有效视频时长")
 
-        duration_str = self._format_time(self.video_duration)
-        self.duration_label.config(text=f"时长: {duration_str}")
+            duration_str = self._format_time(self.video_duration)
+            self.duration_label.config(text=f"时长: {duration_str}")
 
-        self.trim_start = 0.0
-        self.trim_end = self.video_duration
-        self.start_var.set(0)
-        self.end_var.set(100)
-        self.start_slider.config(to=100)
-        self.end_slider.config(to=100)
+            self.trim_start = 0.0
+            self.trim_end = self.video_duration
+            self.range_slider.set_duration(self.video_duration)
+            self.range_slider.set_values(0, self.video_duration)
+            self._update_trim_labels()
+            self._trim_preview_panel.load_video(self.video_path)
+            self._trim_preview_panel.set_trim_range(self.trim_start, self.trim_end, "start")
 
-        self.start_time_label.config(text=self._format_time(0))
-        self.end_time_label.config(text=self._format_time(self.video_duration))
-        self.trim_info_label.config(
-            text=f"选中: {self._format_time(0)} ~ {self._format_time(self.video_duration)} "
-                 f"(共{self._format_time(self.video_duration)})"
-        )
-
-        self._log(f"[INFO] 视频已加载: {self.video_path.name}")
-        self._log(f"[INFO] 时长: {duration_str}, 分辨率: {info['width']}x{info['height']}, FPS: {info['fps']:.2f}")
+            self._log(f"[INFO] 视频已加载: {self.video_path.name}")
+            self._log(
+                f"[INFO] 时长: {duration_str}, 分辨率: {info['width']}x{info['height']}, "
+                f"FPS: {info['fps']:.2f}"
+            )
+        except Exception as e:
+            err_text = str(e)
+            hint = "请确认已安装 FFmpeg，且文件未损坏。"
+            if "未找到 ffprobe" in err_text or "未找到 ffmpeg" in err_text:
+                hint = (
+                    "未检测到 FFmpeg。\n"
+                    "请安装后重启程序，并确保 ffmpeg/ffprobe 在系统 PATH 中。"
+                )
+            messagebox.showerror(
+                "视频读取失败",
+                f"无法读取视频文件:\n{self.video_path.name}\n\n{err_text}\n\n{hint}"
+            )
+            self._log(f"[ERROR] 视频加载失败: {e}")
+            self.video_path = None
+            self._trim_preview_panel.clear()
 
     def select_work_dir(self):
         path = filedialog.askdirectory(title="选择工作目录")
@@ -590,10 +990,11 @@ class DramaNihongoGUI:
                 self.duration_label.config(text=f"时长: {self._format_time(self.video_duration)}")
                 self.trim_start = 0.0
                 self.trim_end = self.video_duration
-                self.start_var.set(0)
-                self.end_var.set(100)
-                self.start_time_label.config(text="00:00")
-                self.end_time_label.config(text=self._format_time(self.video_duration))
+                self.range_slider.set_duration(self.video_duration)
+                self.range_slider.set_values(0, self.video_duration)
+                self._update_trim_labels()
+                self._trim_preview_panel.load_video(clip_mp4)
+                self._trim_preview_panel.set_trim_range(self.trim_start, self.trim_end, "start")
             except Exception as e:
                 self._log(f"[WARN] 无法读取视频信息: {e}")
 
@@ -650,6 +1051,10 @@ class DramaNihongoGUI:
                     text=f"<< 已加载 ({len(self.analyzed_segments)}段)",
                     foreground='green'
                 )
+                self.proofread_status.config(
+                    text="<< 可校对",
+                    foreground='#0066cc'
+                )
                 self._update_preview_info()
             except Exception as e:
                 self._log(f"[ERROR] 加载 timeline_filled.json 失败: {e}")
@@ -692,24 +1097,22 @@ class DramaNihongoGUI:
             )
             self._log("[SCAN] 未发现已有资源")
 
-    def _on_start_change(self, value):
+    def _on_range_change(self, start: float, end: float, active_handle: str = "start"):
         if not self.video_duration:
             return
-        val = float(value) / 100 * self.video_duration
-        self.trim_start = min(val, self.trim_end - 1)
-        self.start_time_label.config(text=self._format_time(self.trim_start))
-        self._update_trim_info()
+        self.trim_start = start
+        self.trim_end = end
+        self._update_trim_labels()
+        if self._trim_preview_panel:
+            self._trim_preview_panel.set_trim_range(start, end, active_handle)
+        if self.raw_subtitle_cues:
+            self._reapply_subtitle_if_loaded()
 
-    def _on_end_change(self, value):
-        if not self.video_duration:
-            return
-        val = float(value) / 100 * self.video_duration
-        self.trim_end = max(val, self.trim_start + 1)
-        self.end_time_label.config(text=self._format_time(self.trim_end))
-        self._update_trim_info()
-
-    def _update_trim_info(self):
-        duration = self.trim_end - self.trim_start
+    def _update_trim_labels(self):
+        duration = max(0.0, self.trim_end - self.trim_start)
+        self.start_time_label.config(text=f"起点 {self._format_time(self.trim_start)}")
+        self.end_time_label.config(text=f"终点 {self._format_time(self.trim_end)}")
+        self.range_duration_label.config(text=f"片段 {self._format_time(duration)}")
         self.trim_info_label.config(
             text=f"选中: {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)} "
                  f"(共{self._format_time(duration)})"
@@ -750,7 +1153,10 @@ class DramaNihongoGUI:
         self._log(f"[CLIP] 时间范围: {self._format_time(self.trim_start)} ~ {self._format_time(self.trim_end)} ({duration:.1f}秒)")
         
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=300,
+                encoding="utf-8", errors="replace",
+            )
             if result.returncode == 0:
                 self.clipped_video_path = output_path
                 self.video_label.config(text=f"[已裁剪] {output_name}")
@@ -888,6 +1294,14 @@ class DramaNihongoGUI:
             messagebox.showwarning("提示", "请先导入视频")
             return
 
+        if self.subtitle_applied and self.timeline_segments:
+            if not messagebox.askyesno(
+                "确认",
+                f"已导入字幕并生成 {len(self.timeline_segments)} 个片段。\n"
+                "运行 Whisper 将覆盖当前时间轴，是否继续？"
+            ):
+                return
+
         if self.trim_end - self.trim_start < 1:
             messagebox.showwarning("提示", "选中的片段太短（至少1秒）")
             return
@@ -974,7 +1388,7 @@ class DramaNihongoGUI:
 
     def run_api_analysis(self):
         if not self.timeline_segments:
-            messagebox.showwarning("提示", "请先运行 Whisper 识别")
+            messagebox.showwarning("提示", "请先运行 Whisper 识别或导入字幕")
             return
 
         self.btn_api.config(state=tk.DISABLED)
@@ -1060,6 +1474,9 @@ class DramaNihongoGUI:
             self.root.after(0, lambda: self.api_status.config(
                 text=f"<< 完成 ({len(all_results)}段)", foreground='green'
             ))
+            self.root.after(0, lambda: self.proofread_status.config(
+                text="<< 建议校对", foreground='#e67e22'
+            ))
             self.root.after(0, lambda: self.btn_api.config(state=tk.NORMAL))
             self.root.after(0, self._update_preview_info)
 
@@ -1098,9 +1515,7 @@ class DramaNihongoGUI:
 
     def _render_thread(self):
         try:
-            from src.renderer import Renderer
             from src.video_composer import VideoComposer
-            from src.config import OUTPUT_CONFIG
 
             self._log(f"\n{'='*50}")
             self._log(f"[STEP 3/3] 渲染并合成视频 (3:4竖屏)")
@@ -1140,19 +1555,12 @@ class DramaNihongoGUI:
             self._log("[1/3] 渲染讲解画面...")
             self._log(f"[INFO] 输出尺寸: {OUTPUT_CONFIG['width']}x{OUTPUT_CONFIG['height']}")
 
-            custom_config = {
-                "text_color_japanese": self.text_colors["japanese"].get(),
-                "text_color_chinese": self.text_colors["chinese"].get(),
-                "text_color_vocabulary": self.text_colors["vocabulary"].get(),
-                "text_color_grammar": self.text_colors["grammar"].get(),
-            }
-            self._log(f"[INFO] 字体颜色: 日语={custom_config['text_color_japanese']}, "
-                     f"中文={custom_config['text_color_chinese']}")
+            render_cfg = self._get_renderer_config()
+            self._log(f"[INFO] 主题: {self.current_theme_id}, "
+                     f"日语色={render_cfg['text_color_japanese']}")
 
-            renderer = Renderer(vertical_mode=True, output_dir=self.work_dir / "frames", config=custom_config)
-
+            renderer = self._create_renderer(self.work_dir / "frames")
             if self.bg_image_path:
-                renderer.set_background_image(str(self.bg_image_path))
                 self._log(f"使用自定义背景: {self.bg_image_path.name}")
 
             frame_paths, silent_path = renderer.render_all_frames(self.analyzed_segments)
@@ -1286,25 +1694,273 @@ class DramaNihongoGUI:
         self._render_preview_image(seg)
         self._update_detail_text(seg)
 
-    def _render_preview_image(self, segment):
-        from src.renderer import Renderer
+    def open_proofread_window(self):
+        if not self.analyzed_segments:
+            messagebox.showwarning("提示", "请先完成 API 分析 (Step 2)")
+            return
 
+        if hasattr(self, '_proofread_window') and self._proofread_window and self._proofread_window.winfo_exists():
+            self._proofread_window.lift()
+            self._proofread_window.focus_force()
+            return
+
+        self._proofread_current_idx = 0
+        self._proofread_window = tk.Toplevel(self.root)
+        self._proofread_window.title("人工校对修正")
+        self._proofread_window.geometry("1000x920")
+        self._proofread_window.protocol("WM_DELETE_WINDOW", self._close_proofread)
+
+        main_frame = ttk.Frame(self._proofread_window, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        top_bar = ttk.Frame(main_frame)
+        top_bar.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Button(top_bar, text="<< 上一个", command=self._proofread_prev).pack(side=tk.LEFT, padx=(0, 4))
+        self._pr_idx_label = ttk.Label(top_bar, text="1 / 1", width=12, anchor=tk.CENTER)
+        self._pr_idx_label.pack(side=tk.LEFT, padx=4)
+        ttk.Button(top_bar, text="下一个 >>", command=self._proofread_next).pack(side=tk.LEFT, padx=(4, 0))
+
+        ttk.Separator(top_bar, orient='vertical').pack(side=tk.LEFT, fill=tk.Y, padx=10)
+
+        self._pr_time_label = ttk.Label(top_bar, text="", font=('Microsoft YaHei', 9))
+        self._pr_time_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self._pr_composite_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top_bar, text="竖屏合成预览", variable=self._pr_composite_var,
+                        command=self._refresh_proofread_preview).pack(side=tk.RIGHT, padx=(8, 0))
+
+        ttk.Button(top_bar, text="保存全部", command=self._save_proofread_all,
+                   style='Action.TButton').pack(side=tk.RIGHT, padx=(8, 0))
+
+        preview_frame = ttk.LabelFrame(main_frame, text="竖屏合成预览 (上视频 + 下讲解)", padding=8)
+        preview_frame.pack(fill=tk.X, pady=(0, 8))
+
+        self._pr_canvas = tk.Canvas(preview_frame, bg='#1a1a2e', highlightthickness=0, height=420)
+        self._pr_canvas.pack(fill=tk.X, expand=True)
+
+        edit_frame = ttk.LabelFrame(main_frame, text="内容编辑", padding=8)
+        edit_frame.pack(fill=tk.BOTH, expand=True)
+
+        time_row = ttk.Frame(edit_frame)
+        time_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(time_row, text="时间轴:", width=10, font=('Microsoft YaHei', 9, 'bold')).pack(side=tk.LEFT)
+        ttk.Label(time_row, text="开始").pack(side=tk.LEFT, padx=(4, 2))
+        self._pr_start_var = tk.DoubleVar(value=0.0)
+        ttk.Spinbox(time_row, from_=0.0, to=99999.0, increment=0.1,
+                    textvariable=self._pr_start_var, width=10).pack(side=tk.LEFT)
+        ttk.Label(time_row, text="秒  结束").pack(side=tk.LEFT, padx=(8, 2))
+        self._pr_end_var = tk.DoubleVar(value=0.0)
+        ttk.Spinbox(time_row, from_=0.0, to=99999.0, increment=0.1,
+                    textvariable=self._pr_end_var, width=10).pack(side=tk.LEFT)
+        ttk.Label(time_row, text="秒", foreground='#666').pack(side=tk.LEFT, padx=(4, 0))
+
+        row0 = ttk.Frame(edit_frame)
+        row0.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(row0, text="日文原文:", width=10, font=('Microsoft YaHei', 9, 'bold')).pack(side=tk.LEFT)
+        self._pr_jp_var = tk.StringVar()
+        ttk.Entry(row0, textvariable=self._pr_jp_var, state='readonly', font=('Microsoft YaHei', 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
+
+        row1 = ttk.Frame(edit_frame)
+        row1.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(row1, text="中文翻译:", width=10, font=('Microsoft YaHei', 9, 'bold')).pack(side=tk.LEFT)
+        self._pr_trans_var = tk.StringVar()
+        ttk.Entry(row1, textvariable=self._pr_trans_var, font=('Microsoft YaHei', 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
+
+        vocab_frame = ttk.LabelFrame(edit_frame, text="单词解析 (JSON格式)", padding=8)
+        vocab_frame.pack(fill=tk.X, pady=(4, 0))
+        self._pr_vocab_text = scrolledtext.ScrolledText(vocab_frame, height=4, wrap=tk.WORD, font=('Consolas', 9))
+        self._pr_vocab_text.pack(fill=tk.X)
+        ttk.Label(vocab_frame, text='格式: [{"word":"单词","kana":"假名","meaning":"意思"}, ...]', foreground='#888', font=('Microsoft YaHei', 8)).pack(anchor=tk.W)
+
+        grammar_frame = ttk.LabelFrame(edit_frame, text="语法讲解 (JSON格式)", padding=8)
+        grammar_frame.pack(fill=tk.X, pady=(4, 0))
+        self._pr_grammar_text = scrolledtext.ScrolledText(grammar_frame, height=4, wrap=tk.WORD, font=('Consolas', 9))
+        self._pr_grammar_text.pack(fill=tk.X)
+        ttk.Label(grammar_frame, text='格式: [{"pattern":"语法","explanation":"解释"}, ...]', foreground='#888', font=('Microsoft YaHei', 8)).pack(anchor=tk.W)
+
+        btn_frame = ttk.Frame(edit_frame)
+        btn_frame.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(btn_frame, text="应用当前修改", command=self._apply_proofread_current).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(btn_frame, text="重置当前", command=self._reset_proofread_current).pack(side=tk.LEFT, padx=(0, 4))
+        self._pr_status_label = ttk.Label(btn_frame, text="", foreground='#27ae60')
+        self._pr_status_label.pack(side=tk.LEFT, padx=(8, 0))
+
+        self._load_proofread_segment(0)
+
+    def _close_proofread(self):
+        self._proofread_window.destroy()
+        self._proofread_window = None
+
+    def _proofread_prev(self):
+        if not self.analyzed_segments:
+            return
+        self._proofread_current_idx = max(0, self._proofread_current_idx - 1)
+        self._load_proofread_segment(self._proofread_current_idx)
+
+    def _proofread_next(self):
+        if not self.analyzed_segments:
+            return
+        self._proofread_current_idx = min(len(self.analyzed_segments) - 1, self._proofread_current_idx + 1)
+        self._load_proofread_segment(self._proofread_current_idx)
+
+    def _load_proofread_segment(self, idx):
+        if not self.analyzed_segments or idx >= len(self.analyzed_segments):
+            return
+
+        seg = self.analyzed_segments[idx]
+        total = len(self.analyzed_segments)
+
+        self._pr_idx_label.config(text=f"{idx + 1} / {total}")
+        self._pr_time_label.config(text=f"[{self._format_time(seg.start_time)} ~ {self._format_time(seg.end_time)}]")
+
+        self._pr_start_var.set(round(seg.start_time, 3))
+        self._pr_end_var.set(round(seg.end_time, 3))
+        self._pr_jp_var.set(seg.japanese_sentence)
+        self._pr_trans_var.set(seg.chinese_translation or "")
+
+        try:
+            vocab_json = json.dumps(seg.vocabulary or [], ensure_ascii=False, indent=2)
+        except:
+            vocab_json = "[]"
+        self._pr_vocab_text.delete('1.0', tk.END)
+        self._pr_vocab_text.insert('1.0', vocab_json)
+
+        try:
+            grammar_json = json.dumps(seg.grammar or [], ensure_ascii=False, indent=2)
+        except:
+            grammar_json = "[]"
+        self._pr_grammar_text.delete('1.0', tk.END)
+        self._pr_grammar_text.insert('1.0', grammar_json)
+
+        self._pr_status_label.config(text="")
+        self._render_proofread_preview(seg)
+
+    def _refresh_proofread_preview(self):
+        if not self.analyzed_segments:
+            return
+        idx = getattr(self, '_proofread_current_idx', 0)
+        if idx < len(self.analyzed_segments):
+            self._render_proofread_preview(self.analyzed_segments[idx])
+
+    def _render_proofread_preview(self, segment):
+        tmp_dir = TEMP_DIR / "_proofread_preview"
+        tmp_dir.mkdir(exist_ok=True)
+
+        total = len(self.analyzed_segments)
+        renderer = self._create_renderer(tmp_dir)
+        exp_path = renderer.render_frame(
+            segment, tmp_dir / "_pr_exp.png", segment_index=(segment.id, total)
+        )
+
+        try:
+            if self._pr_composite_var.get():
+                preview_img = self._build_composite_preview_image(segment, exp_path, tmp_dir)
+            else:
+                preview_img = Image.open(exp_path)
+
+            canvas_width = self._pr_canvas.winfo_width()
+            canvas_height = 420
+            if canvas_width < 10:
+                canvas_width = 960
+            preview_img.thumbnail((canvas_width - 16, canvas_height - 16), Image.LANCZOS)
+            self._pr_img_tk = ImageTk.PhotoImage(preview_img)
+            self._pr_canvas.delete("all")
+            x = (canvas_width - preview_img.width) // 2
+            y = (canvas_height - preview_img.height) // 2
+            self._pr_canvas.create_image(x, y, anchor=tk.NW, image=self._pr_img_tk)
+        except Exception as e:
+            self._log(f"[PREVIEW] 校对预览失败: {e}")
+
+    def _build_composite_preview_image(self, segment, exp_path: Path, tmp_dir: Path) -> Image.Image:
+        video_stem = self.video_path.stem if self.video_path else None
+        video_source = resolve_preview_video_path(
+            self.video_path, self.clipped_video_path, self.work_dir, video_stem
+        )
+
+        output_width = OUTPUT_CONFIG["width"]
+        video_height = int(OUTPUT_CONFIG["height"] * OUTPUT_CONFIG["video_ratio"])
+
+        if video_source:
+            frame_path = tmp_dir / "_pr_video.png"
+            extracted = extract_video_frame(
+                video_source, segment.start_time, frame_path, output_width, video_height
+            )
+            if extracted:
+                return compose_vertical_preview(extracted, exp_path, preview_width=480)
+
+        return Image.open(exp_path)
+
+    def _apply_proofread_current(self):
+        idx = self._proofread_current_idx
+        if not self.analyzed_segments or idx >= len(self.analyzed_segments):
+            return
+
+        seg = self.analyzed_segments[idx]
+        start_time = round(float(self._pr_start_var.get()), 3)
+        end_time = round(float(self._pr_end_var.get()), 3)
+        if end_time <= start_time:
+            messagebox.showerror("格式错误", "结束时间必须大于开始时间")
+            return
+        seg.start_time = start_time
+        seg.end_time = end_time
+        seg.chinese_translation = self._pr_trans_var.get().strip()
+
+        try:
+            vocab_text = self._pr_vocab_text.get('1.0', tk.END).strip()
+            if vocab_text:
+                seg.vocabulary = json.loads(vocab_text)
+            else:
+                seg.vocabulary = []
+        except json.JSONDecodeError as e:
+            messagebox.showerror("格式错误", f"单词 JSON 格式错误:\n{e}")
+            return
+
+        try:
+            grammar_text = self._pr_grammar_text.get('1.0', tk.END).strip()
+            if grammar_text:
+                seg.grammar = json.loads(grammar_text)
+            else:
+                seg.grammar = []
+        except json.JSONDecodeError as e:
+            messagebox.showerror("格式错误", f"语法 JSON 格式错误:\n{e}")
+            return
+
+        self._pr_status_label.config(text="已应用", foreground='#27ae60')
+        self._render_proofread_preview(seg)
+
+    def _reset_proofread_current(self):
+        self._load_proofread_segment(self._proofread_current_idx)
+        self._pr_status_label.config(text="已重置", foreground='#888')
+
+    def _save_proofread_all(self):
+        if not self.analyzed_segments:
+            return
+        if not self.work_dir:
+            messagebox.showwarning("提示", "缺少工作目录")
+            return
+
+        try:
+            filled_json = self.work_dir / "timeline_filled.json"
+            data = [seg.to_dict() for seg in self.analyzed_segments]
+            with open(filled_json, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+
+            self._log(f"[PROOFREAD] 校对结果已保存: {filled_json.name}")
+            self.proofread_status.config(text=f"<< 已校对 ({len(self.analyzed_segments)}段)", foreground='green')
+            messagebox.showinfo("成功", f"校对结果已保存!\n共 {len(self.analyzed_segments)} 个片段")
+        except Exception as e:
+            messagebox.showerror("错误", f"保存失败: {e}")
+
+    def _render_preview_image(self, segment):
         tmp_dir = TEMP_DIR / "_preview"
         tmp_dir.mkdir(exist_ok=True)
 
-        custom_config = {
-            "text_color_japanese": self.text_colors["japanese"].get(),
-            "text_color_chinese": self.text_colors["chinese"].get(),
-            "text_color_vocabulary": self.text_colors["vocabulary"].get(),
-            "text_color_grammar": self.text_colors["grammar"].get(),
-        }
-
-        renderer = Renderer(vertical_mode=True, output_dir=tmp_dir, config=custom_config)
-
-        if self.bg_image_path:
-            renderer.set_background_image(str(self.bg_image_path))
-
-        frame_path = renderer.render_frame(segment, tmp_dir / "_preview_tmp.png")
+        renderer = self._create_renderer(tmp_dir)
+        total = len(self.analyzed_segments)
+        frame_path = renderer.render_frame(
+            segment, tmp_dir / "_preview_tmp.png", segment_index=(segment.id, total)
+        )
 
         try:
             img = Image.open(frame_path)

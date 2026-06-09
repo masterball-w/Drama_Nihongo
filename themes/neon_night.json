@@ -1,0 +1,22 @@
+{
+  "id": "neon_night",
+  "name": "霓虹夜",
+  "description": "深蓝霓虹风格，适合都市剧",
+  "render": {
+    "bg_color": "#0d1b2a",
+    "bg_overlay_opacity": 0.5,
+    "card_bg_color": "#00d9ff",
+    "card_opacity": 0.1,
+    "divider_color": "#00d9ff",
+    "divider_opacity": 0.25,
+    "text_color_japanese": "#ffffff",
+    "text_color_chinese": "#00d9ff",
+    "text_color_vocabulary": "#ffd700",
+    "text_color_vocabulary_content": "#e0f7fa",
+    "text_color_grammar": "#98fb98",
+    "text_color_grammar_content": "#e0f7fa",
+    "text_color_highlight": "#00d9ff",
+    "silent_text": "···",
+    "silent_text_color": "#4a6fa5"
+  }
+}

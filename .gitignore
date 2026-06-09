@@ -1,8 +1,15 @@
 # Secrets - 敏感信息
 secrets.json
+.env
+.env.*
 
 # Development docs (local only)
 开发文档.md
+开发文档.md.txt
+
+# Local backup copies (may contain sensitive data)
+*.py.txt
+*.md.txt
 
 # Python
 __pycache__/
