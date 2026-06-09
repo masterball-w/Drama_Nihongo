@@ -50,6 +50,7 @@ TraeAI-*/
 # Project specific
 temp/
 output/
+*.exe
 *.mp4
 *.wav
 *.mp3
